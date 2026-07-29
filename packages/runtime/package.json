@@ -1,0 +1,12 @@
+{
+  "name": "@eac/runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@eac/model": "workspace:*",
+    "@hyperframes/core": "0.7.78",
+    "zod": "4.4.3"
+  }
+}

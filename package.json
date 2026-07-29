@@ -1,0 +1,91 @@
+{
+  "name": "excalidraw-agent-canvas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.0.0",
+  "main": "out/main/index.js",
+  "scripts": {
+    "dev": "pnpm prepare:browser && electron-vite dev",
+    "build": "pnpm typecheck && electron-vite build",
+    "preview": "pnpm prepare:browser && electron-vite preview",
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "prepare:browser": "node scripts/prepare-browser.mjs",
+    "package:mac": "pnpm prepare:browser && pnpm build && electron-builder --mac dir --arm64",
+    "pack": "pnpm package:mac",
+    "dist": "pnpm prepare:browser && pnpm build && electron-builder --mac dmg --arm64"
+  },
+  "dependencies": {
+    "@eac/model": "workspace:*",
+    "@eac/runtime": "workspace:*",
+    "@excalidraw/excalidraw": "0.18.1",
+    "@hyperframes/core": "0.7.78",
+    "@hyperframes/player": "0.7.78",
+    "@hyperframes/producer": "0.7.78",
+    "@openai/codex": "0.145.0",
+    "lucide-react": "0.536.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "zod": "4.4.3",
+    "zustand": "5.0.14"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.62.0",
+    "@types/node": "24.10.4",
+    "@types/react": "19.2.2",
+    "@types/react-dom": "19.2.2",
+    "@vitejs/plugin-react": "5.0.4",
+    "electron": "43.2.0",
+    "electron-builder": "26.0.12",
+    "electron-vite": "5.0.0",
+    "typescript": "7.0.2",
+    "vite": "7.3.6",
+    "vitest": "4.1.10"
+  },
+  "build": {
+    "appId": "com.ajjoobandi.excalidraw-agent-canvas",
+    "productName": "Excalidraw Agent Canvas",
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/@openai/codex/**",
+      "node_modules/@hyperframes/**",
+      "node_modules/puppeteer/**",
+      "node_modules/puppeteer-core/**"
+    ],
+    "files": [
+      "out/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": ".runtime/hyperframes-browser",
+        "to": "hyperframes-browser",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "mac": {
+      "identity": null,
+      "notarize": false,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.graphics-design",
+      "hardenedRuntime": false
+    }
+  },
+  "pnpm": {
+    "patchedDependencies": {
+      "@excalidraw/excalidraw@0.18.1": "patches/@excalidraw__excalidraw@0.18.1.patch"
+    }
+  }
+}
