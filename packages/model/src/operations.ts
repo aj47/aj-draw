@@ -14,6 +14,8 @@ import {
   type ExcalidrawElement,
   type ProjectSnapshotV1,
 } from "./schemas.js";
+import { generateNKeysBetween } from "fractional-indexing";
+import { analyzeTextElementLayout } from "./text-layout.js";
 
 export type OperationValidationCode =
   | "STALE_BASE_VERSION"
@@ -26,6 +28,7 @@ export type OperationValidationCode =
   | "MISSING_COMPOSITION"
   | "DUPLICATE_COMPOSITION"
   | "MISSING_LAYER"
+  | "TEXT_LAYOUT"
   | "INVALID_OPERATION";
 
 export class OperationValidationError extends Error {
@@ -359,6 +362,7 @@ export function applyCanvasOperations(
   validateInitialScope(snapshot, scope);
   const createdIds = new Set<string>();
   const createdCompositionIds = new Set<string>();
+  const affectedTextOperations = new Map<string, number>();
 
   for (const [index, rawOperation] of operations.entries()) {
     const operation = CanvasOperationSchema.parse(rawOperation);
@@ -377,18 +381,27 @@ export function applyCanvasOperations(
         assertElementAssetReferences(operation.element, allowedAssetIds, projectAssetIds, index);
         snapshot.elements.push(ExcalidrawElementSchema.parse(operation.element));
         createdIds.add(operation.element.id);
+        if (operation.element.type === "text") affectedTextOperations.set(operation.element.id, index);
         break;
       }
       case "element.update": {
         assertMayReadExisting(operation.elementId, scope, createdIds, index);
         const element = getElement(snapshot.elements, operation.elementId, index);
         Object.assign(element, operation.changes);
+        if (
+          element.type === "text" &&
+          ["width", "height", "fontSize", "textAlign"].some((field) =>
+            Object.hasOwn(operation.changes, field))
+        ) {
+          affectedTextOperations.set(element.id, index);
+        }
         break;
       }
       case "element.delete": {
         assertMayReadExisting(operation.elementId, scope, createdIds, index);
         const element = getElement(snapshot.elements, operation.elementId, index);
         element.isDeleted = true;
+        affectedTextOperations.delete(element.id);
         break;
       }
       case "element.group": {
@@ -397,6 +410,66 @@ export function applyCanvasOperations(
           const element = getElement(snapshot.elements, elementId, index);
           element.groupIds = [operation.groupId, ...(element.groupIds ?? []).filter((id) => id !== operation.groupId)];
         }
+        break;
+      }
+      case "element.reorder": {
+        const targetIds = new Set(operation.elementIds);
+        if (targetIds.size !== operation.elementIds.length) {
+          throw new OperationValidationError(
+            "INVALID_OPERATION",
+            "Reorder element IDs must be unique",
+            index,
+          );
+        }
+        for (const elementId of targetIds) {
+          assertMayReadExisting(elementId, scope, createdIds, index);
+          getElement(snapshot.elements, elementId, index);
+        }
+        const needsReference = operation.placement === "before" || operation.placement === "after";
+        if (needsReference !== Boolean(operation.referenceElementId)) {
+          throw new OperationValidationError(
+            "INVALID_OPERATION",
+            `${operation.placement} reorder operations ${needsReference ? "require" : "cannot include"} a reference element`,
+            index,
+          );
+        }
+        if (operation.referenceElementId) {
+          if (targetIds.has(operation.referenceElementId)) {
+            throw new OperationValidationError(
+              "INVALID_OPERATION",
+              "A reorder reference element cannot also be moved",
+              index,
+            );
+          }
+          assertMayReadExisting(operation.referenceElementId, scope, createdIds, index);
+          getElement(snapshot.elements, operation.referenceElementId, index);
+        }
+
+        // Preserve the targets' existing relative order regardless of the
+        // order supplied by an agent. This makes multi-element moves stable.
+        const moving = snapshot.elements.filter((element) => targetIds.has(element.id));
+        const remaining = snapshot.elements.filter((element) => !targetIds.has(element.id));
+        let insertionIndex = operation.placement === "front" ? remaining.length : 0;
+        if (operation.referenceElementId) {
+          const referenceIndex = remaining.findIndex(({ id }) => id === operation.referenceElementId);
+          if (referenceIndex < 0) {
+            throw new OperationValidationError(
+              "MISSING_ELEMENT",
+              `Reference element ${operation.referenceElementId} does not exist`,
+              index,
+            );
+          }
+          insertionIndex = referenceIndex + (operation.placement === "after" ? 1 : 0);
+        }
+        snapshot.elements = [
+          ...remaining.slice(0, insertionIndex),
+          ...moving,
+          ...remaining.slice(insertionIndex),
+        ];
+        const fractionalIndices = generateNKeysBetween(null, null, snapshot.elements.length);
+        snapshot.elements.forEach((element, elementIndex) => {
+          element.index = fractionalIndices[elementIndex];
+        });
         break;
       }
       case "text.replace": {
@@ -411,6 +484,7 @@ export function applyCanvasOperations(
         }
         element.text = operation.text;
         element.originalText = operation.text;
+        affectedTextOperations.set(element.id, index);
         break;
       }
       case "asset.insert": {
@@ -430,6 +504,7 @@ export function applyCanvasOperations(
         element.customData = { ...(element.customData ?? {}), assetId: operation.assetId };
         snapshot.elements.push(element);
         createdIds.add(element.id);
+        if (element.type === "text") affectedTextOperations.set(element.id, index);
         break;
       }
       case "asset.replace": {
@@ -554,6 +629,18 @@ export function applyCanvasOperations(
         snapshot.compositions[operation.compositionId] = CompositionV1Schema.parse(composition);
         break;
       }
+    }
+  }
+
+  for (const [elementId, operationIndex] of affectedTextOperations) {
+    const element = getElement(snapshot.elements, elementId, operationIndex);
+    const issues = analyzeTextElementLayout(element);
+    if (issues.length > 0) {
+      throw new OperationValidationError(
+        "TEXT_LAYOUT",
+        `Text element ${elementId} cannot be staged: ${issues.map(({ message }) => message).join("; ")}`,
+        operationIndex,
+      );
     }
   }
 

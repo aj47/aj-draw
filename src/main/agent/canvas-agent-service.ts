@@ -542,6 +542,10 @@ export function assertProposalWithinScope(
       case "element.group":
         operation.elementIds.forEach(assertElementTarget);
         break;
+      case "element.reorder":
+        operation.elementIds.forEach(assertElementTarget);
+        if (operation.referenceElementId) assertElementTarget(operation.referenceElementId);
+        break;
       case "composition.create":
         operation.composition.sourceBindings.forEach(({ sourceElementId }) =>
           assertElementTarget(sourceElementId));
@@ -652,6 +656,10 @@ function threadInstructions(): string {
     "Do not inspect the filesystem, run commands, or use network tools.",
     "Use only canvas dynamic tools for asset search, generation, and staging.",
     "Never mutate the project directly. All changes must be returned through canvas.stage_proposal for user review.",
+    "For z-order changes, use element.reorder with placement front, back, before, or after; never patch raw Excalidraw indices.",
+    "For fixed-width text, set text and originalText identically, hard-wrap with explicit \\n, and keep paragraph lines around 28-42 characters.",
+    "Left-align paragraphs; center only short one- or two-line labels. Size height from line count × fontSize × lineHeight plus slack, and pair text.replace with element.update when dimensions must change.",
+    "Text proposals with likely clipping or overflow are rejected; revise them instead of claiming success.",
     "When scope is selection with no selected elements, do not infer, describe, target, or modify existing canvas elements; only create canvas elements inside the captured viewport. An explicitly supplied active composition remains an authorized composition target.",
   ].join("\n");
 }

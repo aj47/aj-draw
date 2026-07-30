@@ -37,6 +37,7 @@ type WorkspaceState = {
   proposal: AgentProposalV1 | null;
   activeComposition: CompositionV1 | null;
   cleanPreview: boolean;
+  presentationMode: boolean;
   timelineHeight: number;
   playheadMs: number;
   assetSearch: AssetSearchResultDto[];
@@ -79,6 +80,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   proposal: null,
   activeComposition: null,
   cleanPreview: false,
+  presentationMode: false,
   timelineHeight: 252,
   playheadMs: 0,
   assetSearch: [],
@@ -130,6 +132,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         : null,
       proposal: null,
       activeComposition: null,
+      presentationMode: false,
       agentTranscript: ""
     });
   },
@@ -146,6 +149,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
   handleAgentEvent: (event) => {
+    if (event.type === "started") set({ agentBusy: true, error: null });
     if (event.type === "status") set({ agentTranscript: event.message });
     if (event.type === "delta") {
       set({ agentTranscript: `${get().agentTranscript}${event.text}` });

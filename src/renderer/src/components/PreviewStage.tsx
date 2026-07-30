@@ -1,7 +1,7 @@
 import type { CompositionV1 } from "@eac/model";
 import "@hyperframes/player";
 import type { HyperframesPlayer } from "@hyperframes/player";
-import { Maximize2, Pause, Play, RefreshCw, X } from "lucide-react";
+import { ArrowLeft, Maximize2, Pause, Play, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { compositionDurationMs, compositionSize } from "../composition-shape";
 import { compositionIdOf, projectIdOf } from "../project-shape";
@@ -17,6 +17,7 @@ export function PreviewStage({ composition }: { composition: CompositionV1 }) {
   const [playing, setPlaying] = useState(false);
   const [loading, setLoading] = useState(true);
   const playerRef = useRef<HyperframesPlayer>(null);
+  const playheadRef = useRef(playheadMs);
   const size = compositionSize(composition);
   const duration = compositionDurationMs(composition);
 
@@ -44,6 +45,7 @@ export function PreviewStage({ composition }: { composition: CompositionV1 }) {
   }, [snapshot, composition, set]);
 
   useEffect(() => {
+    playheadRef.current = playheadMs;
     const player = playerRef.current;
     if (player?.ready && Math.abs(player.currentTime * 1000 - playheadMs) > 20) {
       player.seek(playheadMs / 1000);
@@ -55,7 +57,7 @@ export function PreviewStage({ composition }: { composition: CompositionV1 }) {
     if (!player) return;
     const onReady = () => {
       setLoading(false);
-      player.seek(playheadMs / 1000);
+      player.seek(playheadRef.current / 1000);
     };
     const onTimeUpdate = (event: Event) => {
       const currentTime = Number((event as CustomEvent<{ currentTime?: number }>).detail?.currentTime);
@@ -75,6 +77,10 @@ export function PreviewStage({ composition }: { composition: CompositionV1 }) {
     player.addEventListener("play", onPlay);
     player.addEventListener("pause", onPause);
     player.addEventListener("error", onError);
+    // The custom element can finish synchronously from a warm preview cache
+    // before React attaches this effect. Reconcile its current state so the
+    // compiling label cannot remain over an already-running composition.
+    if (player.ready) onReady();
     return () => {
       player.removeEventListener("ready", onReady);
       player.removeEventListener("timeupdate", onTimeUpdate);
@@ -82,7 +88,7 @@ export function PreviewStage({ composition }: { composition: CompositionV1 }) {
       player.removeEventListener("pause", onPause);
       player.removeEventListener("error", onError);
     };
-  }, [duration, playheadMs, previewUrl, set]);
+  }, [duration, previewUrl, set]);
 
   useEffect(() => {
     if (!cleanPreview) return;
@@ -114,7 +120,16 @@ export function PreviewStage({ composition }: { composition: CompositionV1 }) {
 
   return (
     <aside className={`preview-stage ${cleanPreview ? "is-clean" : ""}`} aria-label="Composition preview">
-      {!cleanPreview ? (
+      {cleanPreview ? (
+        <button
+          className="clean-preview-exit"
+          type="button"
+          title="Back to editor (Esc)"
+          onClick={() => set({ cleanPreview: false })}
+        >
+          <ArrowLeft size={15} /> Back to editor
+        </button>
+      ) : (
         <header className="stage-header">
           <div>
             <strong>{String((composition as unknown as Record<string, unknown>).name ?? "Composition")}</strong>
@@ -134,7 +149,7 @@ export function PreviewStage({ composition }: { composition: CompositionV1 }) {
             </button>
           </div>
         </header>
-      ) : null}
+      )}
       <div className="stage-viewport">
         {loading ? <div className="stage-loading">Compiling local preview…</div> : null}
         <hyperframes-player

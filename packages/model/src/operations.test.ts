@@ -101,6 +101,95 @@ function proposal(
 }
 
 describe("canvas operation contracts", () => {
+  it("blocks overflowing text rewrites but allows a paired size correction", () => {
+    const source = snapshot();
+    Object.assign(source.elements[1]!, {
+      originalText: "private",
+      fontSize: 20,
+      lineHeight: 1.25,
+      textAlign: "left",
+      verticalAlign: "top",
+      autoResize: false,
+      width: 180,
+      height: 30,
+    });
+    const scope = {
+      mode: "full-canvas" as const,
+      selectedElementIds: [],
+      compositionIds: [],
+      viewport: { x: 0, y: 0, width: 1000, height: 800 },
+    };
+    const text = "Explain one benchmark result.\nKeep the comparison easy to scan.";
+
+    expect(() => applyCanvasOperations(source, proposal([{
+      schemaVersion: 1,
+      kind: "text.replace",
+      elementId: "secret",
+      text,
+    }], { scope }))).toThrowError(
+      expect.objectContaining({ code: "TEXT_LAYOUT" }),
+    );
+
+    const next = applyCanvasOperations(source, proposal([
+      {
+        schemaVersion: 1,
+        kind: "text.replace",
+        elementId: "secret",
+        text,
+      },
+      {
+        schemaVersion: 1,
+        kind: "element.update",
+        elementId: "secret",
+        changes: { width: 390, height: 58, textAlign: "left" },
+      },
+    ], { scope }));
+    expect(next.elements[1]).toMatchObject({ text, originalText: text, width: 390, height: 58 });
+  });
+
+  it("reorders elements semantically while preserving valid fractional indices", () => {
+    const source = snapshot();
+    source.elements.push({
+      id: "third",
+      type: "rectangle",
+      x: 10,
+      y: 10,
+      width: 20,
+      height: 20,
+      angle: 0,
+    });
+    const next = applyCanvasOperations(source, proposal([{
+      schemaVersion: 1,
+      kind: "element.reorder",
+      elementIds: ["selected"],
+      placement: "front",
+    }]));
+
+    expect(next.elements.map(({ id }) => id)).toEqual(["secret", "third", "selected"]);
+    expect(next.elements.every((element) => typeof element.index === "string")).toBe(true);
+    expect(next.elements.map(({ index }) => index)).toEqual(
+      [...next.elements.map(({ index }) => index)].sort(),
+    );
+  });
+
+  it("requires reorder references to be captured and distinct from moved elements", () => {
+    expect(() => applyCanvasOperations(snapshot(), proposal([{
+      schemaVersion: 1,
+      kind: "element.reorder",
+      elementIds: ["selected"],
+      placement: "before",
+      referenceElementId: "secret",
+    }]))).toThrowError(expect.objectContaining({ code: "SCOPE_VIOLATION" }));
+
+    expect(() => applyCanvasOperations(snapshot(), proposal([{
+      schemaVersion: 1,
+      kind: "element.reorder",
+      elementIds: ["selected"],
+      placement: "after",
+      referenceElementId: "selected",
+    }]))).toThrowError(expect.objectContaining({ code: "INVALID_OPERATION" }));
+  });
+
   it("rejects fields outside the element update allowlist", () => {
     const result = AgentProposalV1Schema.safeParse({
       ...proposal([

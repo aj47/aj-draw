@@ -1,7 +1,8 @@
-import { CircleStop, CornerDownLeft, Globe2, MousePointer2, Sparkles } from "lucide-react";
+import { CircleStop, CornerDownLeft, Globe2, Mic, MicOff, MousePointer2, Sparkles } from "lucide-react";
 import { useMemo } from "react";
 import { projectIdOf, versionIdOf } from "../project-shape";
 import { useWorkspaceStore } from "../store";
+import { useHandsFreeAgent } from "../voice/use-hands-free-agent";
 
 export function AgentComposer() {
   const snapshot = useWorkspaceStore((state) => state.snapshot);
@@ -22,8 +23,9 @@ export function AgentComposer() {
     return `${selectedIds.length} selected element${selectedIds.length === 1 ? "" : "s"}`;
   }, [scope, selectedIds.length]);
 
-  const submit = async () => {
-    if (!snapshot || !api || !appState || !prompt.trim() || busy || proposal) return;
+  const submit = async (voicePrompt?: string) => {
+    const submittedPrompt = (voicePrompt ?? useWorkspaceStore.getState().prompt).trim();
+    if (!snapshot || !api || !appState || !submittedPrompt || busy || proposal) return;
     if (!status?.authenticated) {
       try {
         set({ agentBusy: true, agentTranscript: "Waiting for ChatGPT sign-in…", error: null });
@@ -68,7 +70,7 @@ export function AgentComposer() {
       await window.eac.agent.run({
         projectId: projectIdOf(persistedSnapshot),
         baseVersionId: versionIdOf(persistedSnapshot),
-        prompt: prompt.trim(),
+        prompt: submittedPrompt,
         scope,
         selectionIds: selectedIds,
         viewport: {
@@ -92,6 +94,16 @@ export function AgentComposer() {
     }
   };
 
+  const handsFree = useHandsFreeAgent({
+    blocked: busy || Boolean(proposal),
+    blockReason: proposal
+      ? "Hands-Free paused · accept or reject the staged change"
+      : "Hands-Free paused while the agent is working",
+    onDraft: (text) => set({ prompt: text }),
+    onSubmit: submit,
+    onError: (message) => set({ error: message })
+  });
+
   return (
     <div className={`agent-composer ${scope === "fullCanvas" ? "is-full-scope" : ""}`}>
       <div className="scope-row">
@@ -110,18 +122,37 @@ export function AgentComposer() {
         {status?.rateLimitPercent !== undefined ? (
           <span className="rate-limit">{Math.round(status.rateLimitPercent)}% used</span>
         ) : null}
+        {handsFree.enabled ? (
+          <span className={`voice-status is-${handsFree.phase}`}>{handsFree.message}</span>
+        ) : null}
       </div>
       <div className="composer-input-row">
         <Sparkles size={18} className="composer-spark" aria-hidden="true" />
+        <button
+          className={`voice-toggle ${handsFree.enabled ? "is-enabled" : ""}`}
+          type="button"
+          aria-label={handsFree.enabled ? "Turn off Hands-Free Agent" : "Turn on Hands-Free Agent"}
+          aria-pressed={handsFree.enabled}
+          title={handsFree.enabled ? "Stop listening" : "Speak instructions to the canvas agent"}
+          onClick={handsFree.toggle}
+          disabled={!handsFree.enabled && Boolean(prompt.trim())}
+        >
+          {handsFree.enabled ? <Mic size={17} /> : <MicOff size={17} />}
+        </button>
         <textarea
           aria-label="Ask the canvas agent"
           value={prompt}
           rows={1}
           placeholder={status?.authenticated ? "Ask the agent to build, restyle, or animate…" : "Connect Codex to use the agent…"}
-          onChange={(event) => set({ prompt: event.target.value })}
+          onChange={(event) => {
+            handsFree.cancelPendingSubmission();
+            set({ prompt: event.target.value });
+            if (!event.target.value.trim()) handsFree.resume();
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
+              handsFree.cancelPendingSubmission();
               void submit();
             }
           }}

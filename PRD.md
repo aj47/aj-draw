@@ -67,6 +67,21 @@ The agent can:
 - The user can accept or reject the proposed changes before they modify the canvas.
 - Accepted changes become an autosaved project version.
 
+### Hands-Free Agent
+
+- A toggle beside the agent prompt listens for spoken instructions through the local Transcribe Anything Parakeet runtime.
+- A short pause finalizes each utterance; the transcript appears in the existing prompt with a brief edit/cancel grace period before submission.
+- Voice and typed prompts use the same captured selection, one-turn full-canvas scope, agent tools, proposal review, undo, and history path.
+- Listening pauses while the agent is working or a proposal awaits review, then resumes automatically while the toggle remains enabled.
+- Microphone audio is temporary and local. AJ Draw does not record presentations or retain voice audio.
+
+### Codex CLI control
+
+- A local `aj-draw` command lets Codex CLI agents inspect the active selection or explicitly authorized full canvas, send prompts through the existing canvas agent, stage typed operations, resolve proposals, list compositions, and control presentation mode.
+- The running app exposes a versioned user-only local socket with a per-run token; CLI agents never receive raw filesystem, Electron IPC, credentials, or direct project-file access.
+- CLI-authored changes use the same amber proposal review, scope enforcement, stale-version protection, undo, and immutable history path as in-app prompts.
+- A bundled and locally installed `aj-draw` skill teaches Codex agents the commands, operation contracts, and review guardrails.
+
 ## 6. Asset system and Image Studio
 
 Image Studio is a canvas-native workflow, not a separate product.
@@ -119,6 +134,7 @@ The shared model should capture assets, layout, layers, timing, transforms, anim
 
 ### Clean preview mode
 
+- Canvas presentation mode hides all Excalidraw and application chrome, makes the canvas read-only, and expands it to the full screen until Escape is pressed.
 - A dedicated control hides the canvas editor, agent controls, and timeline.
 - Clean preview plays the composition as a presentation or screen-recording surface.
 - It should support a sequence of compositions in the future without changing the core model.
@@ -148,6 +164,7 @@ A user can:
 6. Enter a clean preview for screen recording.
 7. Render a finished composition to MP4.
 8. Restore an earlier autosaved project version.
+9. Ask a Codex CLI agent to inspect and manipulate the running app through the documented local CLI.
 
 ## 11. Decisions already made
 

@@ -385,6 +385,17 @@ button:disabled {
   --color-primary-light: #fff0d2;
 }
 
+.workspace.is-presenting,
+.workspace.is-presenting .workspace-stage-row,
+.workspace.is-presenting .canvas-shell {
+  gap: 0;
+  background: var(--paper-50);
+}
+
+.workspace.is-presenting .excalidraw .layer-ui__wrapper {
+  display: none;
+}
+
 .canvas-actions {
   display: flex;
   min-width: 0;
@@ -501,6 +512,29 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+.voice-status {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--ink-600);
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scope-row .rate-limit + .voice-status {
+  margin-left: 0;
+}
+
+.voice-status.is-listening,
+.voice-status.is-hearing {
+  color: #a94d32;
+}
+
+.voice-status.is-error {
+  color: var(--danger);
+}
+
 .composer-input-row {
   display: flex;
   min-height: 50px;
@@ -512,6 +546,30 @@ button:disabled {
 .composer-spark {
   flex: 0 0 auto;
   color: var(--amber-600);
+}
+
+.voice-toggle {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid #d5d0c5;
+  border-radius: 6px;
+  background: #f0ece3;
+  color: var(--ink-700);
+  cursor: pointer;
+}
+
+.voice-toggle.is-enabled {
+  border-color: #d76b4b;
+  background: #fff0e9;
+  color: #a63f28;
+  box-shadow: 0 0 0 2px rgb(215 107 75 / 12%);
+}
+
+.voice-status.is-hearing + * {
+  color: inherit;
 }
 
 .composer-input-row textarea {
@@ -590,6 +648,27 @@ button:disabled {
   margin: 5px 0 14px;
   color: var(--ink-500);
   font-size: 11px;
+}
+
+.proposal-text-check {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  margin: -3px 0 13px;
+  padding: 9px 10px;
+  border: 1px solid rgb(228 144 32 / 35%);
+  border-radius: 6px;
+  background: rgb(255 241 213 / 60%);
+  color: var(--amber-700);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.proposal-text-check button {
+  min-height: 28px;
+  padding: 4px 8px;
+  white-space: nowrap;
 }
 
 .proposal-actions {
@@ -1297,6 +1376,31 @@ button:disabled {
   height: 100%;
   max-width: 100%;
   box-shadow: none;
+}
+
+.clean-preview-exit {
+  position: absolute;
+  z-index: 3;
+  top: 14px;
+  left: 14px;
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid rgb(255 255 255 / 22%);
+  border-radius: 6px;
+  background: rgb(18 19 17 / 82%);
+  padding: 0 11px;
+  box-shadow: 0 4px 18px rgb(0 0 0 / 24%);
+  color: #f6f2e7;
+  font-size: 10px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.clean-preview-exit:hover {
+  border-color: rgb(255 255 255 / 42%);
+  background: rgb(18 19 17 / 94%);
 }
 
 .preview-stage.is-clean .stage-controls {

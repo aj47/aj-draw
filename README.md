@@ -8,9 +8,12 @@ A local-first Apple Silicon Electron studio that combines Excalidraw, scoped Cod
 - Node.js 22 or newer and pnpm 9
 - `/opt/homebrew/bin/ffmpeg` and `/opt/homebrew/bin/ffprobe`
 - A ChatGPT/Codex sign-in for agent features
+- AJ's `transcribe-anything` installation with its Parakeet environment prepared for Hands-Free Agent mode
 - Optional Brandfetch client ID and Pexels API key for asset search
 
 Override the media-tool locations with `EAC_FFMPEG_PATH` and `EAC_FFPROBE_PATH`. The application checks both paths at startup. Canvas editing, existing project history, and previews remain available when network-backed features are unavailable.
+
+Hands-Free Agent mode resolves `~/.local/bin/transcribe-anything` by default and reuses its local Parakeet environment. Override the launcher with `EAC_TRANSCRIBE_ANYTHING_PATH` or the prepared Parakeet Python interpreter with `EAC_PARAKEET_PYTHON_PATH`.
 
 MP4 export also uses the Chrome headless shell pinned by HyperFrames' Puppeteer dependency. Packaging stages that exact browser revision into the app, so an installed system browser and a populated Puppeteer cache are not required at runtime. `PRODUCER_HEADLESS_SHELL_PATH` is supported as an explicit development or packaging override.
 

@@ -1,6 +1,6 @@
-import type { AgentProposalV1 } from "@eac/model";
+import type { AgentProposalV1, ProjectSnapshotV1 } from "@eac/model";
 import { CaptureUpdateAction } from "@excalidraw/excalidraw";
-import { Check, X } from "lucide-react";
+import { Check, ScanText, X } from "lucide-react";
 import { compositionsOf, projectIdOf } from "../project-shape";
 import { useWorkspaceStore } from "../store";
 
@@ -12,12 +12,44 @@ const operationCount = (proposal: AgentProposalV1): number => {
   return Array.isArray(operations) ? operations.length : 0;
 };
 
+const proposalTouchesText = (proposal: AgentProposalV1, snapshot: ProjectSnapshotV1): boolean => {
+  const textElementIds = new Set(
+    snapshot.elements.filter((element) => element.type === "text").map((element) => element.id)
+  );
+  for (const operation of proposal.operations) {
+    if (operation.kind === "text.replace") return true;
+    if (operation.kind === "element.create" || operation.kind === "asset.insert") {
+      if (operation.element.type === "text") return true;
+      continue;
+    }
+    if (operation.kind === "element.update" && textElementIds.has(operation.elementId)) return true;
+    if (operation.kind === "layer.upsert" && operation.layer.type === "text") return true;
+    if (
+      operation.kind === "composition.create" &&
+      operation.composition.layers.some((layer) => layer.type === "text")
+    ) return true;
+  }
+  return false;
+};
+
 export function ProposalReview() {
   const snapshot = useWorkspaceStore((state) => state.snapshot);
   const proposal = useWorkspaceStore((state) => state.proposal);
+  const appState = useWorkspaceStore((state) => state.appState);
   const set = useWorkspaceStore((state) => state.set);
 
   if (!snapshot || !proposal) return null;
+  const includesText = proposalTouchesText(proposal, snapshot);
+  const normalZoom = Math.abs((appState?.zoom.value ?? 1) - 1) < 0.005;
+
+  const reviewTextAtNormalZoom = () => {
+    const api = useWorkspaceStore.getState().excalidrawApi;
+    if (!api) return;
+    api.updateScene({
+      appState: { ...api.getAppState(), zoom: { value: 1 } } as never,
+      captureUpdate: CaptureUpdateAction.NEVER
+    });
+  };
 
   const resolve = async (accept: boolean) => {
     try {
@@ -70,11 +102,28 @@ export function ProposalReview() {
         {operationCount(proposal)} operation{operationCount(proposal) === 1 ? "" : "s"} · the
         saved canvas is unchanged
       </p>
+      {includesText ? (
+        <div className="proposal-text-check" role="status">
+          <ScanText size={16} aria-hidden="true" />
+          <span>Inspect every line at 100%. Clipping or overflow blocks acceptance.</span>
+          {!normalZoom ? (
+            <button type="button" className="secondary-button" onClick={reviewTextAtNormalZoom}>
+              Set 100%
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="proposal-actions">
         <button type="button" className="secondary-button" onClick={() => void resolve(false)}>
           <X size={16} /> Reject
         </button>
-        <button type="button" className="accept-button" onClick={() => void resolve(true)}>
+        <button
+          type="button"
+          className="accept-button"
+          disabled={includesText && !normalZoom}
+          title={includesText && !normalZoom ? "Review staged text at 100% before accepting" : undefined}
+          onClick={() => void resolve(true)}
+        >
           <Check size={16} /> Accept all
         </button>
       </div>

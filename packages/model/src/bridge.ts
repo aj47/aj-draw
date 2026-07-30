@@ -6,6 +6,7 @@ import {
   CompositionV1Schema,
   IdSchema,
   JobRecordV1Schema,
+  PROJECT_NAME_MAX_LENGTH,
   ProjectSnapshotV1Schema,
   ProjectSummarySchema,
   ProjectVersionSummarySchema,
@@ -19,7 +20,9 @@ import {
   type ProjectVersionSummary,
 } from "./schemas.js";
 
-export const CreateProjectRequestSchema = z.object({ name: z.string().trim().min(1).max(512) });
+export const CreateProjectRequestSchema = z.object({
+  name: z.string().trim().min(1).max(PROJECT_NAME_MAX_LENGTH),
+});
 export type CreateProjectRequest = z.infer<typeof CreateProjectRequestSchema>;
 
 export const ProjectIdRequestSchema = z.object({ projectId: SafeSegmentSchema });

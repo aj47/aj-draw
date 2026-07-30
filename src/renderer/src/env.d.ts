@@ -43,6 +43,14 @@ export type OpenProjectDto = {
   recoveredFromVersionId?: string;
 };
 
+export type CliEditorContextDto = {
+  projectId: string;
+  versionId: string;
+  selectionIds: string[];
+  viewport: { x: number; y: number; width: number; height: number; zoom: number };
+  activeCompositionId?: string;
+};
+
 export type AssetSearchResultDto = {
   id: string;
   provider: "brandfetch" | "pexels" | "brightdata";
@@ -66,6 +74,7 @@ export type AgentStatusDto = {
 };
 
 export type AgentEventDto =
+  | { type: "started"; projectId: string }
   | { type: "status"; message: string }
   | { type: "delta"; text: string }
   | { type: "rate-limit"; percent: number }
@@ -84,12 +93,31 @@ export interface DesktopBridge {
       codex: boolean;
     }>;
     revealLogs(): Promise<void>;
+    setPresentationMode(enabled: boolean): Promise<void>;
+    onPresentationModeChange(callback: (enabled: boolean) => void): () => void;
     completeClose(input: {
       requestId: string;
       ok: boolean;
       error?: string;
     }): Promise<{ accepted: boolean }>;
     onPrepareClose(callback: (request: { requestId: string }) => void): () => void;
+  };
+  cli: {
+    ready(): Promise<void>;
+    updateEditorContext(input: CliEditorContextDto): Promise<void>;
+    completeFlush(input: {
+      requestId: string;
+      ok: boolean;
+      error?: string;
+      context?: CliEditorContextDto;
+    }): Promise<void>;
+    onFlushRequest(callback: (request: { requestId: string }) => void): () => void;
+    onProjectUpdate(callback: (event:
+      | { kind: "open"; project: OpenProjectDto }
+      | { kind: "project-mutated"; project: OpenProjectDto }
+      | { kind: "proposal-accepted"; project: OpenProjectDto }
+    ) => void): () => void;
+    onProposalResolved(callback: (result: { proposalId: string; accepted: boolean }) => void): () => void;
   };
   projects: {
     list(): Promise<ProjectSummaryDto[]>;
@@ -98,7 +126,7 @@ export interface DesktopBridge {
     commit(input: {
       projectId: string;
       baseVersionId: string;
-      cause: "direct-edit" | "agent-accept" | "composition-edit" | "asset-import";
+      cause: "direct-edit";
       scene?: { elements: unknown[]; appState: Record<string, unknown>; files?: Record<string, unknown> };
       snapshot?: ProjectSnapshotV1;
     }): Promise<OpenProjectDto>;
@@ -129,6 +157,7 @@ export interface DesktopBridge {
   };
   agent: {
     getStatus(): Promise<AgentStatusDto>;
+    getProposal(projectId: string): Promise<AgentProposalV1 | null>;
     login(): Promise<{ authUrl?: string; verificationUrl?: string; userCode?: string }>;
     run(input: {
       projectId: string;
@@ -147,6 +176,11 @@ export interface DesktopBridge {
       accept: boolean;
     }): Promise<OpenProjectDto | null>;
     onEvent(callback: (event: AgentEventDto) => void): () => void;
+  };
+  voice: {
+    prepare(): Promise<void>;
+    transcribe(samples: ArrayBuffer): Promise<{ text: string }>;
+    cancel(): Promise<void>;
   };
   compositions: {
     create(input: {

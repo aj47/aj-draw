@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export const SCHEMA_VERSION = 1 as const;
+export const PROJECT_NAME_MAX_LENGTH = 512 as const;
 
 export const IdSchema = z
   .string()
@@ -151,7 +152,7 @@ export const LayerV1Schema = z
   .object({
     schemaVersion: z.literal(SCHEMA_VERSION),
     id: IdSchema,
-    name: z.string().min(1).max(512),
+    name: z.string().min(1).max(PROJECT_NAME_MAX_LENGTH),
     type: z.enum(["text", "image", "video", "audio", "rendered-canvas", "group"]),
     parentId: IdSchema.nullable().optional(),
     assetId: IdSchema.optional(),
@@ -315,6 +316,13 @@ export const ElementGroupOperationSchema = z.object({
   elementIds: z.array(IdSchema).min(1),
   groupId: IdSchema,
 });
+export const ElementReorderOperationSchema = z.object({
+  ...operationBase,
+  kind: z.literal("element.reorder"),
+  elementIds: z.array(IdSchema).min(1).max(10_000),
+  placement: z.enum(["front", "back", "before", "after"]),
+  referenceElementId: IdSchema.optional(),
+});
 export const TextReplaceOperationSchema = z.object({
   ...operationBase,
   kind: z.literal("text.replace"),
@@ -366,6 +374,7 @@ export const CanvasOperationSchema = z.discriminatedUnion("kind", [
   ElementUpdateOperationSchema,
   ElementDeleteOperationSchema,
   ElementGroupOperationSchema,
+  ElementReorderOperationSchema,
   TextReplaceOperationSchema,
   AssetInsertOperationSchema,
   AssetReplaceOperationSchema,
