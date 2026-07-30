@@ -8,6 +8,7 @@ import {
 } from "@eac/model";
 
 export const EmptyRequestSchema = z.undefined().or(z.null());
+export const PresentationModePayloadSchema = z.object({ enabled: z.boolean() }).strict();
 export const PrepareClosePayloadSchema = z.object({
   requestId: SafeSegmentSchema,
 }).strict();

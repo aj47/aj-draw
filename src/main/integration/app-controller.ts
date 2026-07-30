@@ -79,6 +79,7 @@ import {
   ImportDroppedPayloadSchema,
   InsertRemotePayloadSchema,
   JobIdPayloadSchema,
+  PresentationModePayloadSchema,
   ProjectIdPayloadSchema,
   PreviewCompositionPayloadSchema,
   RefreshCompositionPayloadSchema,
@@ -99,6 +100,18 @@ import {
   probeMedia,
 } from "../services/media-processor.js";
 import { ParakeetVoiceService } from "../voice/index.js";
+import {
+  CliContextParamsSchema,
+  CliEditorContextSchema,
+  CliFlushReadySchema,
+  CliPresentationParamsSchema,
+  CliProjectParamsSchema,
+  CliPromptParamsSchema,
+  CliResolveProposalParamsSchema,
+  CliStageProposalParamsSchema,
+  type CliEditorContext,
+  type CliRequest,
+} from "../cli/index.js";
 
 const FFMPEG_PATH = process.env.EAC_FFMPEG_PATH ?? "/opt/homebrew/bin/ffmpeg";
 const FFPROBE_PATH = process.env.EAC_FFPROBE_PATH ?? "/opt/homebrew/bin/ffprobe";
@@ -393,6 +406,11 @@ export class AppController {
   private readonly threadIds = new Map<string, AgentThreadReference>();
   private readonly renderContexts = new Map<string, RenderContext>();
   private readonly ipcChannels = new Set<string>();
+  private readonly pendingCliFlushes = new Map<string, {
+    resolve: (context: CliEditorContext) => void;
+    reject: (error: Error) => void;
+    timeout: ReturnType<typeof setTimeout>;
+  }>();
   private readonly renderService: RenderService;
   private readonly agentService: CanvasAgentService;
   private readonly imageGenerator: IsolatedImageGenerator;
@@ -400,11 +418,14 @@ export class AppController {
   private runtimeSource: Buffer | null = null;
   private imageGenerationAvailable = false;
   private lastRateLimitPercent: number | undefined;
+  private cliEditorContext: CliEditorContext | null = null;
 
   constructor(
     private readonly window: BrowserWindow,
     private readonly appDataDirectory: string,
   ) {
+    this.window.on("enter-full-screen", this.handleEnterFullScreen);
+    this.window.on("leave-full-screen", this.handleLeaveFullScreen);
     this.secrets = new SafeStorageSecretStore(
       safeStorage,
       new FileSecretPersistence(join(appDataDirectory, "secure-settings")),
@@ -647,6 +668,30 @@ export class AppController {
       const error = await shell.openPath(join(this.appDataDirectory, "logs"));
       if (error) throw new Error(`Could not reveal local logs: ${error}`);
     });
+    this.handle("system:setPresentationMode", async (_event, payload) => {
+      const { enabled } = PresentationModePayloadSchema.parse(payload);
+      this.window.setFullScreen(enabled);
+    });
+    this.handle("cli:updateEditorContext", async (_event, payload) => {
+      this.cliEditorContext = CliEditorContextSchema.parse(payload);
+    });
+    this.handle("cli:flush-ready", async (_event, payload) => {
+      const result = CliFlushReadySchema.parse(payload);
+      const pending = this.pendingCliFlushes.get(result.requestId);
+      if (!pending) throw new Error("Rejected an unexpected CLI flush acknowledgement");
+      clearTimeout(pending.timeout);
+      this.pendingCliFlushes.delete(result.requestId);
+      if (!result.ok) {
+        pending.reject(new Error(result.error ?? "The renderer could not save before the CLI action"));
+        return;
+      }
+      if (!result.context) {
+        pending.reject(new Error("The renderer did not provide its current canvas context"));
+        return;
+      }
+      this.cliEditorContext = result.context;
+      pending.resolve(result.context);
+    });
 
     this.handle("projects:list", async () => (await this.projects.listProjects()).map((project) => ({
       id: project.projectId,
@@ -814,8 +859,15 @@ export class AppController {
   }
 
   async shutdown(): Promise<void> {
+    this.window.removeListener("enter-full-screen", this.handleEnterFullScreen);
+    this.window.removeListener("leave-full-screen", this.handleLeaveFullScreen);
     for (const channel of this.ipcChannels) ipcMain.removeHandler(channel);
     this.ipcChannels.clear();
+    for (const pending of this.pendingCliFlushes.values()) {
+      clearTimeout(pending.timeout);
+      pending.reject(new Error("The app closed before the CLI action completed"));
+    }
+    this.pendingCliFlushes.clear();
     await this.renderService.shutdown();
     await this.voiceService.shutdown();
     for (const staged of this.stagedGeneratedAssets.values()) {
@@ -824,6 +876,287 @@ export class AppController {
     this.stagedGeneratedAssets.clear();
     this.agentSearchResults.clear();
     await this.agentService.stop().catch(() => undefined);
+  }
+
+  async handleCliRequest(request: CliRequest): Promise<unknown> {
+    switch (request.method) {
+      case "status": {
+        CliProjectParamsSchema.parse(request.params);
+        const active = this.cliEditorContext;
+        const proposal = active ? this.stagedProposal(active.projectId) : null;
+        return {
+          app: "Excalidraw Agent Canvas",
+          connected: true,
+          activeProject: active ? {
+            projectId: active.projectId,
+            versionId: active.versionId,
+            selectionIds: active.selectionIds,
+            activeCompositionId: active.activeCompositionId,
+          } : null,
+          agentBusy: active ? this.activeTurns.has(active.projectId) : false,
+          proposal,
+          presentationMode: this.window.isFullScreen(),
+        };
+      }
+      case "projects.list": {
+        CliProjectParamsSchema.parse(request.params);
+        return (await this.projects.listProjects()).map((project) => ({
+          id: project.projectId,
+          name: project.name,
+          updatedAt: project.updatedAt,
+          versionId: project.headVersionId,
+        }));
+      }
+      case "projects.open": {
+        const { projectId } = CliProjectParamsSchema.required({ projectId: true }).parse(request.params);
+        await this.flushRendererIfActive();
+        const result = await this.projects.openProject(projectId);
+        this.attachThread(result.snapshot);
+        const dto = await this.openDto(result);
+        this.send("cli:project-update", { kind: "open", project: dto });
+        this.window.show();
+        this.window.focus();
+        return { projectId, versionId: dto.snapshot.versionId, name: dto.snapshot.name };
+      }
+      case "canvas.context": {
+        return this.cliContext(CliContextParamsSchema.parse(request.params));
+      }
+      case "agent.prompt": {
+        return this.runCliPrompt(CliPromptParamsSchema.parse(request.params));
+      }
+      case "agent.cancel": {
+        const { projectId } = CliProjectParamsSchema.parse(request.params);
+        const resolvedProjectId = this.resolveCliProjectId(projectId);
+        const turn = this.activeTurns.get(resolvedProjectId);
+        if (turn) await turn.cancel();
+        return { cancelled: Boolean(turn), projectId: resolvedProjectId };
+      }
+      case "proposal.get": {
+        const { projectId } = CliProjectParamsSchema.parse(request.params);
+        const resolvedProjectId = this.resolveCliProjectId(projectId);
+        return this.stagedProposal(resolvedProjectId);
+      }
+      case "proposal.stage": {
+        return this.stageCliProposal(CliStageProposalParamsSchema.parse(request.params));
+      }
+      case "proposal.resolve": {
+        const input = CliResolveProposalParamsSchema.parse(request.params);
+        const projectId = this.resolveCliProjectId(input.projectId);
+        const proposal = input.proposalId
+          ? this.proposals.get(input.proposalId)
+          : this.stagedProposal(projectId);
+        if (!proposal || proposal.projectId !== projectId) throw new Error("No staged proposal is available for this project");
+        const result = await this.resolveProposal({ projectId, proposalId: proposal.id, accept: input.accept });
+        this.send("cli:proposal-resolved", { proposalId: proposal.id, accepted: input.accept });
+        if (result) this.send("cli:project-update", { kind: "proposal-accepted", project: result });
+        return {
+          proposalId: proposal.id,
+          accepted: input.accept,
+          versionId: result?.snapshot.versionId,
+        };
+      }
+      case "compositions.list": {
+        const input = CliContextParamsSchema.parse(request.params);
+        const context = await this.cliContext(input) as { compositions: CompositionV1[] };
+        return context.compositions.map((composition) => ({
+          id: composition.id,
+          name: composition.name,
+          width: composition.width,
+          height: composition.height,
+          fps: composition.fps,
+          durationMs: composition.durationMs,
+          layers: composition.layers.length,
+        }));
+      }
+      case "presentation.set": {
+        const { enabled } = CliPresentationParamsSchema.parse(request.params);
+        this.window.setFullScreen(enabled);
+        if (enabled) {
+          this.window.show();
+          this.window.focus();
+        }
+        return { enabled };
+      }
+    }
+  }
+
+  private resolveCliProjectId(projectId?: string): string {
+    const resolved = projectId ?? this.cliEditorContext?.projectId;
+    if (!resolved) throw new Error("No project is active; pass --project or open a project in the app");
+    return resolved;
+  }
+
+  private stagedProposal(projectId: string): AgentProposalV1 | null {
+    return [...this.proposals.values()].find(
+      (proposal) => proposal.projectId === projectId && proposal.status === "staged",
+    ) ?? null;
+  }
+
+  private async flushRendererIfActive(projectId?: string): Promise<CliEditorContext | null> {
+    const current = this.cliEditorContext;
+    if (!current || (projectId && current.projectId !== projectId) || this.window.isDestroyed()) return current;
+    const requestId = randomUUID();
+    const completion = new Promise<CliEditorContext>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.pendingCliFlushes.delete(requestId);
+        reject(new Error("The app did not finish saving the active canvas for the CLI action"));
+      }, 10_000);
+      this.pendingCliFlushes.set(requestId, { resolve, reject, timeout });
+    });
+    this.send("cli:flush-request", { requestId });
+    return completion;
+  }
+
+  private async cliContext(input: { projectId?: string; scope: "selection" | "full-canvas" }): Promise<unknown> {
+    const projectId = this.resolveCliProjectId(input.projectId);
+    await this.flushRendererIfActive(projectId);
+    const project = await this.projects.openProject(projectId);
+    const editor = this.cliEditorContext?.projectId === projectId
+      ? this.cliEditorContext
+      : null;
+    const zoom = project.snapshot.appState.zoom?.value ?? 1;
+    const viewport = editor?.viewport ?? {
+      x: -(project.snapshot.appState.scrollX ?? 0),
+      y: -(project.snapshot.appState.scrollY ?? 0),
+      width: 1440 / zoom,
+      height: 900 / zoom,
+      zoom,
+    };
+    const liveElements = project.snapshot.elements.filter((element) => !element.isDeleted);
+    const selectionIds = editor?.versionId === project.snapshot.versionId ? editor.selectionIds : [];
+    const selection = new Set(selectionIds);
+    const elements = input.scope === "full-canvas"
+      ? liveElements
+      : liveElements.filter((element) => selection.has(element.id));
+    const activeComposition = editor?.activeCompositionId
+      ? project.snapshot.compositions[editor.activeCompositionId]
+      : undefined;
+    const mayReadComposition = input.scope === "full-canvas" || selectionIds.length > 0;
+    const compositions = input.scope === "full-canvas"
+      ? Object.values(project.snapshot.compositions)
+      : mayReadComposition && activeComposition ? [activeComposition] : [];
+    const referencedAssetIds = new Set<string>();
+    for (const element of elements) {
+      const assetId = customAssetId(element);
+      const posterId = customPosterAssetId(element);
+      if (assetId) referencedAssetIds.add(assetId);
+      if (posterId) referencedAssetIds.add(posterId);
+      if (typeof element.fileId === "string") referencedAssetIds.add(element.fileId);
+    }
+    for (const composition of compositions) {
+      for (const layer of composition.layers) {
+        if (layer.assetId) referencedAssetIds.add(layer.assetId);
+      }
+    }
+    return {
+      project: {
+        id: project.snapshot.projectId,
+        name: project.snapshot.name,
+        versionId: project.snapshot.versionId,
+        updatedAt: project.snapshot.updatedAt,
+      },
+      scope: input.scope,
+      selectionIds,
+      viewport,
+      elements,
+      assets: Object.values(project.snapshot.assets)
+        .filter((asset) => input.scope === "full-canvas" || referencedAssetIds.has(asset.id))
+        .map((asset) => ({
+        id: asset.id,
+        mimeType: asset.mimeType,
+        width: asset.width,
+        height: asset.height,
+        durationMs: asset.durationMs,
+        originalFilename: asset.originalFilename,
+        source: asset.source,
+        })),
+      compositions,
+      activeCompositionId: mayReadComposition ? activeComposition?.id : undefined,
+      proposal: this.stagedProposal(projectId),
+    };
+  }
+
+  private async runCliPrompt(input: {
+    projectId?: string;
+    scope: "selection" | "full-canvas";
+    prompt: string;
+    wait: boolean;
+  }): Promise<unknown> {
+    const context = await this.cliContext(input) as {
+      project: { id: string; versionId: string };
+      selectionIds: string[];
+      viewport: { x: number; y: number; width: number; height: number; zoom: number };
+      elements: ExcalidrawElement[];
+      activeCompositionId?: string;
+    };
+    if (this.stagedProposal(context.project.id)) {
+      throw new Error("Accept or reject the current staged proposal before starting another turn");
+    }
+    await this.startAgent({
+      projectId: context.project.id,
+      baseVersionId: context.project.versionId,
+      prompt: input.prompt,
+      scope: input.scope === "full-canvas" ? "fullCanvas" : "selection",
+      selectionIds: context.selectionIds,
+      viewport: context.viewport,
+      elements: context.elements,
+      activeCompositionId: context.activeCompositionId,
+    });
+    const handle = this.activeTurns.get(context.project.id);
+    if (!handle) throw new Error("The canvas agent did not start");
+    if (!input.wait) return { projectId: context.project.id, turnId: handle.turnId, status: "running" };
+    const result = await handle.completion;
+    return {
+      projectId: context.project.id,
+      turnId: result.turnId,
+      status: result.status,
+      assistantText: result.assistantText,
+      proposal: this.stagedProposal(context.project.id),
+    };
+  }
+
+  private async stageCliProposal(input: {
+    projectId?: string;
+    scope: "selection" | "full-canvas";
+    baseVersionId: string;
+    summary: string;
+    operations: CanvasOperation[];
+  }): Promise<AgentProposalV1> {
+    const context = await this.cliContext(input) as {
+      project: { id: string; versionId: string };
+      selectionIds: string[];
+      viewport: { x: number; y: number; width: number; height: number };
+      activeCompositionId?: string;
+    };
+    if (context.project.versionId !== input.baseVersionId) {
+      throw new Error("The project changed after the CLI agent read it; fetch context again before staging");
+    }
+    if (this.stagedProposal(context.project.id)) throw new Error("This project already has a staged proposal");
+    const project = await this.projects.openProject(context.project.id);
+    const mayUseComposition = input.scope === "full-canvas" || context.selectionIds.length > 0;
+    const proposal = AgentProposalV1Schema.parse({
+      schemaVersion: SCHEMA_VERSION,
+      id: randomUUID(),
+      projectId: context.project.id,
+      baseVersionId: input.baseVersionId,
+      scope: {
+        mode: input.scope,
+        selectedElementIds: context.selectionIds,
+        compositionIds: mayUseComposition && context.activeCompositionId ? [context.activeCompositionId] : [],
+        viewport: context.viewport,
+      },
+      operations: input.operations,
+      stagedAssetIds: [],
+      summary: input.summary,
+      status: "staged",
+      createdAt: new Date().toISOString(),
+    });
+    applyCanvasOperations(project.snapshot, proposal);
+    this.proposals.set(proposal.id, proposal);
+    this.send("agent:event", { type: "proposal", proposal, files: [] });
+    this.window.show();
+    this.window.focus();
+    return proposal;
   }
 
   async assetResponse(request: Request): Promise<Response> {
@@ -900,6 +1233,14 @@ export class AppController {
       return handler(event, payload);
     });
   }
+
+  private readonly handleEnterFullScreen = (): void => {
+    this.send("system:presentation-mode-changed", true);
+  };
+
+  private readonly handleLeaveFullScreen = (): void => {
+    this.send("system:presentation-mode-changed", false);
+  };
 
   private assertTrustedSender(event: IpcMainInvokeEvent): void {
     if (this.window.isDestroyed() || event.sender !== this.window.webContents || event.senderFrame !== this.window.webContents.mainFrame) {
@@ -1350,6 +1691,7 @@ export class AppController {
     const contextDirectory = join(this.projects.projectDirectory(input.projectId), "tmp", "jobs", "agent-context");
     await mkdir(contextDirectory, { recursive: true, mode: 0o700 });
     this.imageGenerationAvailable = (await this.agentService.discoverCapabilities(contextDirectory).catch(() => ({ imageGeneration: false }))).imageGeneration;
+    this.send("agent:event", { type: "started", projectId: input.projectId });
     this.send("agent:event", { type: "status", message: "Codex is reviewing the captured canvas scope…" });
     const handle = await this.agentService.startTurn({
       prompt: input.prompt,

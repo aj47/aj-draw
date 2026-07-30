@@ -385,6 +385,17 @@ button:disabled {
   --color-primary-light: #fff0d2;
 }
 
+.workspace.is-presenting,
+.workspace.is-presenting .workspace-stage-row,
+.workspace.is-presenting .canvas-shell {
+  gap: 0;
+  background: var(--paper-50);
+}
+
+.workspace.is-presenting .excalidraw .layer-ui__wrapper {
+  display: none;
+}
+
 .canvas-actions {
   display: flex;
   min-width: 0;
@@ -1344,6 +1355,31 @@ button:disabled {
   height: 100%;
   max-width: 100%;
   box-shadow: none;
+}
+
+.clean-preview-exit {
+  position: absolute;
+  z-index: 3;
+  top: 14px;
+  left: 14px;
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid rgb(255 255 255 / 22%);
+  border-radius: 6px;
+  background: rgb(18 19 17 / 82%);
+  padding: 0 11px;
+  box-shadow: 0 4px 18px rgb(0 0 0 / 24%);
+  color: #f6f2e7;
+  font-size: 10px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.clean-preview-exit:hover {
+  border-color: rgb(255 255 255 / 42%);
+  background: rgb(18 19 17 / 94%);
 }
 
 .preview-stage.is-clean .stage-controls {

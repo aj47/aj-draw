@@ -11,13 +11,14 @@ import {
   Clapperboard,
   FolderOpen,
   History,
-  Maximize2,
   PanelRightOpen,
   Play,
+  Presentation,
   Save,
   Video
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { currentCliEditorContext } from "../cli-context";
 import { compositionsOf, projectIdOf, projectNameOf, versionIdOf } from "../project-shape";
 import { useWorkspaceStore } from "../store";
 import { AgentComposer } from "./AgentComposer";
@@ -141,6 +142,7 @@ export function CanvasWorkspace() {
   const proposal = useWorkspaceStore((state) => state.proposal);
   const agentBusy = useWorkspaceStore((state) => state.agentBusy);
   const activeComposition = useWorkspaceStore((state) => state.activeComposition);
+  const presentationMode = useWorkspaceStore((state) => state.presentationMode);
   const renderAvailable = useWorkspaceStore((state) => state.renderAvailable);
   const timelineHeight = useWorkspaceStore((state) => state.timelineHeight);
   const set = useWorkspaceStore((state) => state.set);
@@ -157,6 +159,17 @@ export function CanvasWorkspace() {
   const lastCommitError = useRef<Error | null>(null);
   const latestFingerprint = useRef<string | null>(null);
   const lastCommittedFingerprint = useRef<string | null>(null);
+  const cliContextTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const captureExcalidrawApi = useCallback((api: ExcalidrawImperativeAPI) => {
+    useWorkspaceStore.setState({ excalidrawApi: api });
+    const context = currentCliEditorContext();
+    if (context) void window.eac.cli.updateEditorContext(context).catch(() => undefined);
+  }, []);
+
+  useEffect(() => () => {
+    if (cliContextTimer.current) clearTimeout(cliContextTimer.current);
+  }, []);
 
   const initialData = useMemo(
     () => ({
@@ -415,9 +428,51 @@ export function CanvasWorkspace() {
     }
   };
 
+  const enterPresentationMode = useCallback(() => {
+    if (proposal || agentBusy) {
+      useWorkspaceStore.getState().excalidrawApi?.setToast({
+        message: proposal
+          ? "Accept or reject the staged change before presenting."
+          : "Stop the active agent turn before presenting."
+      });
+      return;
+    }
+    setCompositionDialogOpen(false);
+    useWorkspaceStore.getState().excalidrawApi?.toggleSidebar({ name: null, force: false });
+    set({ presentationMode: true, cleanPreview: false });
+    void window.eac.system.setPresentationMode(true).catch((error) => {
+      set({
+        presentationMode: false,
+        error: error instanceof Error ? error.message : "Could not enter presentation mode."
+      });
+    });
+  }, [agentBusy, proposal, set]);
+
+  useEffect(() => window.eac.system.onPresentationModeChange((enabled) => {
+    set({ presentationMode: enabled });
+  }), [set]);
+
+  useEffect(() => {
+    if (!presentationMode) return;
+    const exitPresentationMode = () => {
+      set({ presentationMode: false });
+      void window.eac.system.setPresentationMode(false).catch(() => undefined);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      exitPresentationMode();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [presentationMode, set]);
+
   return (
     <main
-      className={`workspace ${activeComposition ? "has-composition" : ""} ${proposal ? "has-proposal" : ""}`}
+      className={`workspace ${activeComposition ? "has-composition" : ""} ${proposal ? "has-proposal" : ""} ${presentationMode ? "is-presenting" : ""}`}
       style={{ "--timeline-height": `${timelineHeight}px` } as CSSProperties}
       onDragOver={(event) => {
         if ([...event.dataTransfer.items].some((item) => item.kind === "file")) event.preventDefault();
@@ -457,7 +512,8 @@ export function CanvasWorkspace() {
             initialData={initialData}
             autoFocus
             handleKeyboardGlobally
-            viewModeEnabled={Boolean(proposal)}
+            viewModeEnabled={Boolean(proposal) || presentationMode}
+            zenModeEnabled={presentationMode}
             aiEnabled={false}
             UIOptions={{
               canvasActions: {
@@ -472,7 +528,7 @@ export function CanvasWorkspace() {
               tools: { image: true },
               dockedSidebarBreakpoint: 900
             }}
-            excalidrawAPI={(api: ExcalidrawImperativeAPI) => set({ excalidrawApi: api })}
+            excalidrawAPI={captureExcalidrawApi}
             onChange={(elements, appState, files) => {
               latestScene.current = { elements, appState, files };
               latestFingerprint.current = sceneFingerprint(latestScene.current);
@@ -483,6 +539,11 @@ export function CanvasWorkspace() {
                   .filter(([, selected]) => selected)
                   .map(([id]) => id)
               });
+              if (cliContextTimer.current) clearTimeout(cliContextTimer.current);
+              cliContextTimer.current = setTimeout(() => {
+                const context = currentCliEditorContext();
+                if (context) void window.eac.cli.updateEditorContext(context).catch(() => undefined);
+              }, 80);
               if (
                 !initialSceneObserved.current &&
                 hasSameElementRevisions(elements, snapshot.elements)
@@ -507,7 +568,7 @@ export function CanvasWorkspace() {
                 void commitLatest();
               }
             }}
-            renderTopRightUI={() => (
+            renderTopRightUI={() => presentationMode ? null : (
               <div className="canvas-actions">
                 <Sidebar.Trigger
                   name="studio"
@@ -518,6 +579,16 @@ export function CanvasWorkspace() {
                 >
                   <span className="canvas-action-label">Studio</span>
                 </Sidebar.Trigger>
+                <button
+                  type="button"
+                  aria-label="Present canvas"
+                  title="Hide all UI and present the canvas"
+                  disabled={Boolean(proposal) || agentBusy}
+                  onClick={enterPresentationMode}
+                >
+                  <Presentation size={15} />
+                  <span className="canvas-action-label">Present</span>
+                </button>
                 <button
                   type="button"
                   aria-label="Animate"
@@ -559,7 +630,7 @@ export function CanvasWorkspace() {
               </div>
             )}
           >
-            <MainMenu>
+            {!presentationMode ? <MainMenu>
               <MainMenu.Group title="Project">
                 <MainMenu.Item
                   icon={<FolderOpen size={16} />}
@@ -608,22 +679,26 @@ export function CanvasWorkspace() {
                   Reveal project in Finder
                 </MainMenu.Item>
               </MainMenu.Group>
-            </MainMenu>
-            <StudioSidebar />
+            </MainMenu> : null}
+            {!presentationMode ? <StudioSidebar /> : null}
           </Excalidraw>
-          {proposal ? <div className="proposal-canvas-wash" aria-hidden="true" /> : null}
+          {proposal && !presentationMode ? <div className="proposal-canvas-wash" aria-hidden="true" /> : null}
         </section>
-        {activeComposition ? <PreviewStage composition={activeComposition} /> : null}
+        {activeComposition && !presentationMode ? <PreviewStage composition={activeComposition} /> : null}
       </div>
-      {activeComposition ? <Timeline composition={activeComposition} /> : null}
-      <AgentComposer />
-      <ProposalReview />
-      <CompositionDialog
-        open={compositionDialogOpen}
-        selectionCount={useWorkspaceStore.getState().selectedIds.length}
-        onClose={() => setCompositionDialogOpen(false)}
-        onCreate={createComposition}
-      />
+      {!presentationMode ? (
+        <>
+          {activeComposition ? <Timeline composition={activeComposition} /> : null}
+          <AgentComposer />
+          <ProposalReview />
+          <CompositionDialog
+            open={compositionDialogOpen}
+            selectionCount={useWorkspaceStore.getState().selectedIds.length}
+            onClose={() => setCompositionDialogOpen(false)}
+            onCreate={createComposition}
+          />
+        </>
+      ) : null}
     </main>
   );
 }

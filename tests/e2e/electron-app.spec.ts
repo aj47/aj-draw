@@ -1,10 +1,13 @@
-import { mkdtemp, mkdir, readFile, readdir, rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
 
 const workspaceRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+const execFileAsync = promisify(execFile);
 
 type RunningApp = {
   app: ElectronApplication;
@@ -43,6 +46,10 @@ async function launchIsolatedApp(width: number, height: number): Promise<Running
     const page = await app.firstWindow();
     const rendererErrors: string[] = [];
     page.on("pageerror", (error) => rendererErrors.push(error.message));
+    page.on("console", (message) => {
+      if (message.type() === "error") rendererErrors.push(message.text());
+    });
+    page.on("crash", () => rendererErrors.push("Renderer process crashed"));
 
     await app.evaluate(({ BrowserWindow }, size) => {
       const window = BrowserWindow.getAllWindows()[0];
@@ -55,7 +62,7 @@ async function launchIsolatedApp(width: number, height: number): Promise<Running
     return { app, page, temporaryRoot, rendererErrors };
   } catch (error) {
     await app?.close().catch(() => undefined);
-    await rm(temporaryRoot, { recursive: true, force: true });
+    await rm(temporaryRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     throw error;
   }
 }
@@ -63,7 +70,7 @@ async function launchIsolatedApp(width: number, height: number): Promise<Running
 async function closeIsolatedApp(running: RunningApp | undefined): Promise<void> {
   if (!running) return;
   await running.app.close().catch(() => undefined);
-  await rm(running.temporaryRoot, { recursive: true, force: true });
+  await rm(running.temporaryRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 async function createProject(page: Page, name: string): Promise<void> {
@@ -71,7 +78,7 @@ async function createProject(page: Page, name: string): Promise<void> {
   await expect(page.getByText("Your projects will appear here after the first save.")).toBeVisible();
   await page.getByLabel("Project name").fill(name);
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page.getByRole("region", { name: "Infinite canvas" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Infinite canvas" })).toBeVisible({ timeout: 10_000 });
   await expect(page.locator(".excalidraw")).toBeVisible();
 }
 
@@ -107,6 +114,17 @@ async function readOnlyProjectSnapshot(running: RunningApp): Promise<Record<stri
   return JSON.parse(await readFile(join(projectRoot, "history", `${head}.json`), "utf8"));
 }
 
+async function runCli(running: RunningApp, ...args: string[]): Promise<any> {
+  const result = await execFileAsync(process.execPath, [join(workspaceRoot, "bin", "aj-draw.mjs"), ...args], {
+    cwd: workspaceRoot,
+    env: {
+      ...process.env,
+      EAC_CLI_CONNECTION: join(running.temporaryRoot, "user-data", "cli", "connection.json"),
+    },
+  });
+  return JSON.parse(result.stdout);
+}
+
 for (const size of [
   { width: 1100, height: 700 },
   { width: 1440, height: 900 },
@@ -125,6 +143,31 @@ for (const size of [
       const { app, page, rendererErrors } = running;
 
       await createProject(page, `Acceptance ${size.width}`);
+
+      await page.getByRole("button", { name: "Present canvas" }).click();
+      const presentation = page.locator(".workspace.is-presenting");
+      await expect(presentation).toBeVisible();
+      await expect.poll(() => app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0]?.isFullScreen() ?? false,
+      )).toBe(true);
+      await expect(page.locator(".excalidraw .layer-ui__wrapper")).toBeHidden();
+      await expect(page.getByLabel("Ask the canvas agent")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Open Image Studio" })).toHaveCount(0);
+      const [presentationBounds, presentationViewport] = await Promise.all([
+        page.getByRole("region", { name: "Infinite canvas" }).boundingBox(),
+        page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })),
+      ]);
+      expect(presentationBounds).not.toBeNull();
+      expect(presentationBounds!.x).toBeCloseTo(0, 0);
+      expect(presentationBounds!.y).toBeCloseTo(0, 0);
+      expect(presentationBounds!.width).toBeCloseTo(presentationViewport.width, 0);
+      expect(presentationBounds!.height).toBeCloseTo(presentationViewport.height, 0);
+      await page.keyboard.press("Escape");
+      await expect(page.locator(".workspace.is-presenting")).toHaveCount(0);
+      await expect.poll(() => app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0]?.isFullScreen() ?? false,
+      )).toBe(false);
+      await expect(page.getByRole("button", { name: "Present canvas" })).toBeVisible();
 
       const scope = page.getByRole("button", { name: "Agent scope: Selection" });
       await expect(scope).toBeVisible();
@@ -169,6 +212,8 @@ for (const size of [
       await page.getByRole("button", { name: "Clean preview", exact: true }).click();
       const cleanPreview = page.locator(".preview-stage.is-clean");
       await expect(cleanPreview).toBeVisible();
+      await expect(page.getByRole("button", { name: "Back to editor" })).toBeVisible();
+      await expect(page.getByText("Compiling local preview…")).toBeHidden({ timeout: 10_000 });
       const [previewBounds, viewport] = await Promise.all([
         cleanPreview.boundingBox(),
         page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })),
@@ -179,9 +224,12 @@ for (const size of [
       expect(previewBounds!.width).toBeCloseTo(viewport.width, 0);
       expect(previewBounds!.height).toBeCloseTo(viewport.height, 0);
 
-      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Back to editor" }).click();
       await expect(page.locator(".preview-stage.is-clean")).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Clean preview", exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Clean preview", exact: true }).click();
+      await page.keyboard.press("Escape");
+      await expect(page.locator(".preview-stage.is-clean")).toHaveCount(0);
       expect(rendererErrors).toEqual([]);
     });
   });
@@ -240,6 +288,100 @@ test.describe("autosave teardown safety", () => {
 
     const closedX = Number((await readOnlyProjectSnapshot(running)).elements[0]?.x);
     expect(closedX).toBeGreaterThan(beforeCloseX);
+    expect(rendererErrors).toEqual([]);
+  });
+});
+
+test.describe("Codex CLI bridge", () => {
+  let running: RunningApp | undefined;
+
+  test.afterEach(async () => {
+    await closeIsolatedApp(running);
+    running = undefined;
+  });
+
+  test("reads live scope, stages a reviewed operation, accepts it, and controls presentation", async () => {
+    running = await launchIsolatedApp(1440, 900);
+    const { app, page, rendererErrors, temporaryRoot } = running;
+    await createProject(page, "CLI canvas").catch((error) => {
+      throw new Error(`${error instanceof Error ? error.message : String(error)}\nRenderer errors: ${rendererErrors.join(" | ")}`);
+    });
+
+    await expect.poll(async () => {
+      try {
+        return (await runCli(running!, "status")).activeProject?.projectId ?? null;
+      } catch {
+        return null;
+      }
+    }).not.toBeNull();
+
+    const context = await runCli(running, "context").catch((error) => {
+      throw new Error(`${error instanceof Error ? error.message : String(error)}\nRenderer errors: ${rendererErrors.join(" | ")}`);
+    });
+    expect(context.scope).toBe("selection");
+    expect(context.selectionIds).toEqual([]);
+    expect(context.elements).toEqual([]);
+    const proposalPath = join(temporaryRoot, "proposal.json");
+    await writeFile(proposalPath, JSON.stringify({
+      summary: "Add a CLI-controlled highlight card",
+      operations: [{
+        schemaVersion: 1,
+        kind: "element.create",
+        element: {
+          id: "cli-highlight-card",
+          type: "rectangle",
+          x: context.viewport.x + 100,
+          y: context.viewport.y + 100,
+          width: 320,
+          height: 180,
+          angle: 0,
+          strokeColor: "#20242a",
+          backgroundColor: "#fff4d6",
+          fillStyle: "solid",
+          strokeWidth: 2,
+          strokeStyle: "solid",
+          roughness: 1,
+          opacity: 100,
+          groupIds: [],
+          frameId: null,
+          roundness: { type: 3 },
+          seed: 142857,
+          version: 1,
+          versionNonce: 314159,
+          index: "a0",
+          isDeleted: false,
+          boundElements: null,
+          updated: 0,
+          link: null,
+          locked: false,
+        },
+      }],
+    }), "utf8");
+
+    const staged = await runCli(
+      running,
+      "proposal", "stage",
+      "--base-version", context.project.versionId,
+      "--file", proposalPath,
+    );
+    expect(staged.summary).toContain("CLI-controlled");
+    await expect(page.getByRole("complementary", { name: "Staged agent changes" })).toBeVisible();
+    await expect(page.getByText("Add a CLI-controlled highlight card")).toBeVisible();
+
+    const accepted = await runCli(running, "proposal", "accept");
+    expect(accepted.accepted).toBe(true);
+    await expect(page.getByRole("complementary", { name: "Staged agent changes" })).toHaveCount(0);
+    await expect.poll(async () => (await readOnlyProjectSnapshot(running!)).elements.length).toBe(1);
+
+    await runCli(running, "presentation", "on");
+    await expect.poll(() => app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0]?.isFullScreen() ?? false,
+    )).toBe(true);
+    await expect(page.locator(".workspace.is-presenting")).toBeVisible();
+    await runCli(running, "presentation", "off");
+    await expect.poll(() => app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0]?.isFullScreen() ?? false,
+    )).toBe(false);
     expect(rendererErrors).toEqual([]);
   });
 });

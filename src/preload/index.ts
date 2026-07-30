@@ -13,9 +13,19 @@ const bridge = {
   system: {
     preflight: () => invoke("system:preflight"),
     revealLogs: () => invoke("system:revealLogs"),
+    setPresentationMode: (enabled: boolean) => invoke("system:setPresentationMode", { enabled }),
+    onPresentationModeChange: (callback: (enabled: boolean) => void) =>
+      subscribe("system:presentation-mode-changed", callback),
     completeClose: (input: unknown) => invoke("system:close-ready", input),
     onPrepareClose: (callback: (request: unknown) => void) =>
       subscribe("system:prepare-close", callback)
+  },
+  cli: {
+    updateEditorContext: (input: unknown) => invoke("cli:updateEditorContext", input),
+    completeFlush: (input: unknown) => invoke("cli:flush-ready", input),
+    onFlushRequest: (callback: (request: unknown) => void) => subscribe("cli:flush-request", callback),
+    onProjectUpdate: (callback: (project: unknown) => void) => subscribe("cli:project-update", callback),
+    onProposalResolved: (callback: (result: unknown) => void) => subscribe("cli:proposal-resolved", callback)
   },
   projects: {
     list: () => invoke("projects:list"),

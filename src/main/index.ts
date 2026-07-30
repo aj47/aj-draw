@@ -15,6 +15,7 @@ import {
   PrepareClosePayloadSchema,
 } from "./integration/contracts.js";
 import { LocalLog } from "./local-log.js";
+import { CliServer } from "./cli/index.js";
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -150,6 +151,8 @@ async function createWindow(): Promise<void> {
   const windowController = new AppController(window, app.getPath("userData"));
   controller = windowController;
   await windowController.initialize();
+  const cliServer = new CliServer(app.getPath("userData"), (request) => windowController.handleCliRequest(request));
+  await cliServer.start();
 
   if (!protocolHandlersRegistered) {
     await protocol.handle("eac-app", (request) => rendererResponse(request as unknown as Request));
@@ -175,7 +178,9 @@ async function createWindow(): Promise<void> {
   let shutdownPromise: Promise<void> | null = null;
   const closeReadyChannel = "system:close-ready";
   const shutdownController = (): Promise<void> => {
-    shutdownPromise ??= windowController.shutdown().catch((error) => {
+    shutdownPromise ??= cliServer.stop().catch((error) => {
+      console.error("Failed to stop the local CLI server cleanly", error);
+    }).then(() => windowController.shutdown()).catch((error) => {
       console.error("Failed to shut down application services cleanly", error);
     });
     return shutdownPromise;

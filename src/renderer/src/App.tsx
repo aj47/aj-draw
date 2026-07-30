@@ -1,13 +1,17 @@
 import { AlertTriangle, LoaderCircle, X } from "lucide-react";
 import { useEffect } from "react";
+import { CaptureUpdateAction } from "@excalidraw/excalidraw";
 import { CanvasWorkspace } from "./components/CanvasWorkspace";
 import { ProjectHome } from "./components/ProjectHome";
+import { currentCliEditorContext } from "./cli-context";
+import { compositionsOf } from "./project-shape";
 import { useWorkspaceStore } from "./store";
 
 export function App() {
   const booting = useWorkspaceStore((state) => state.booting);
   const snapshot = useWorkspaceStore((state) => state.snapshot);
   const error = useWorkspaceStore((state) => state.error);
+  const presentationMode = useWorkspaceStore((state) => state.presentationMode);
   const loadProjects = useWorkspaceStore((state) => state.loadProjects);
   const handleAgentEvent = useWorkspaceStore((state) => state.handleAgentEvent);
   const set = useWorkspaceStore((state) => state.set);
@@ -49,6 +53,50 @@ export function App() {
 
     const unsubscribeAgent = window.eac.agent.onEvent(handleAgentEvent);
     const unsubscribeRender = window.eac.renders.onUpdate((renderJob) => set({ renderJob }));
+    const unsubscribeCliFlush = window.eac.cli.onFlushRequest((request) => {
+      void (async () => {
+        try {
+          await useWorkspaceStore.getState().flushPendingEdits?.();
+          const context = currentCliEditorContext();
+          if (!context) throw new Error("No canvas is ready in the app");
+          await window.eac.cli.completeFlush({ requestId: request.requestId, ok: true, context });
+        } catch (flushError) {
+          await window.eac.cli.completeFlush({
+            requestId: request.requestId,
+            ok: false,
+            error: flushError instanceof Error ? flushError.message : String(flushError)
+          }).catch(() => undefined);
+        }
+      })();
+    });
+    const unsubscribeCliProject = window.eac.cli.onProjectUpdate((event) => {
+      if (event.kind === "open") {
+        useWorkspaceStore.getState().applyOpenProject(event.project);
+        return;
+      }
+      const state = useWorkspaceStore.getState();
+      const api = state.excalidrawApi;
+      const previous = state.snapshot;
+      if (api && previous) {
+        api.updateScene({ elements: previous.elements as never, captureUpdate: CaptureUpdateAction.NEVER });
+        api.addFiles(event.project.files as never);
+        api.updateScene({
+          elements: event.project.snapshot.elements as never,
+          captureUpdate: CaptureUpdateAction.IMMEDIATELY
+        });
+      }
+      const activeId = state.activeComposition?.id;
+      set({
+        snapshot: event.project.snapshot,
+        hydratedFiles: event.project.files,
+        proposal: null,
+        activeComposition: activeId
+          ? compositionsOf(event.project.snapshot).find((composition) => composition.id === activeId) ?? null
+          : null,
+        error: null
+      });
+    });
+    const unsubscribeCliProposal = window.eac.cli.onProposalResolved(() => set({ proposal: null }));
     const unsubscribePrepareClose = window.eac.system.onPrepareClose((request) => {
       void (async () => {
         try {
@@ -68,6 +116,9 @@ export function App() {
     return () => {
       unsubscribeAgent();
       unsubscribeRender();
+      unsubscribeCliFlush();
+      unsubscribeCliProject();
+      unsubscribeCliProposal();
       unsubscribePrepareClose();
     };
   }, [handleAgentEvent, loadProjects, set]);
@@ -84,7 +135,7 @@ export function App() {
   return (
     <>
       {snapshot ? <CanvasWorkspace /> : <ProjectHome />}
-      {error ? (
+      {error && !presentationMode ? (
         <div className="error-toast" role="alert">
           <AlertTriangle size={17} />
           <span>{error}</span>

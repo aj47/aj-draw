@@ -43,6 +43,14 @@ export type OpenProjectDto = {
   recoveredFromVersionId?: string;
 };
 
+export type CliEditorContextDto = {
+  projectId: string;
+  versionId: string;
+  selectionIds: string[];
+  viewport: { x: number; y: number; width: number; height: number; zoom: number };
+  activeCompositionId?: string;
+};
+
 export type AssetSearchResultDto = {
   id: string;
   provider: "brandfetch" | "pexels" | "brightdata";
@@ -66,6 +74,7 @@ export type AgentStatusDto = {
 };
 
 export type AgentEventDto =
+  | { type: "started"; projectId: string }
   | { type: "status"; message: string }
   | { type: "delta"; text: string }
   | { type: "rate-limit"; percent: number }
@@ -84,12 +93,29 @@ export interface DesktopBridge {
       codex: boolean;
     }>;
     revealLogs(): Promise<void>;
+    setPresentationMode(enabled: boolean): Promise<void>;
+    onPresentationModeChange(callback: (enabled: boolean) => void): () => void;
     completeClose(input: {
       requestId: string;
       ok: boolean;
       error?: string;
     }): Promise<{ accepted: boolean }>;
     onPrepareClose(callback: (request: { requestId: string }) => void): () => void;
+  };
+  cli: {
+    updateEditorContext(input: CliEditorContextDto): Promise<void>;
+    completeFlush(input: {
+      requestId: string;
+      ok: boolean;
+      error?: string;
+      context?: CliEditorContextDto;
+    }): Promise<void>;
+    onFlushRequest(callback: (request: { requestId: string }) => void): () => void;
+    onProjectUpdate(callback: (event:
+      | { kind: "open"; project: OpenProjectDto }
+      | { kind: "proposal-accepted"; project: OpenProjectDto }
+    ) => void): () => void;
+    onProposalResolved(callback: (result: { proposalId: string; accepted: boolean }) => void): () => void;
   };
   projects: {
     list(): Promise<ProjectSummaryDto[]>;

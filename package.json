@@ -5,6 +5,9 @@
   "type": "module",
   "packageManager": "pnpm@9.0.0",
   "main": "out/main/index.js",
+  "bin": {
+    "aj-draw": "bin/aj-draw.mjs"
+  },
   "scripts": {
     "dev": "pnpm prepare:browser && electron-vite dev",
     "build": "pnpm typecheck && electron-vite build",
@@ -13,6 +16,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "cli": "node bin/aj-draw.mjs",
     "prepare:browser": "node scripts/prepare-browser.mjs",
     "package:mac": "pnpm prepare:browser && pnpm build && electron-builder --mac dir --arm64",
     "pack": "pnpm package:mac",
@@ -70,6 +74,17 @@
       {
         "from": "scripts/parakeet-voice-server.py",
         "to": "voice/parakeet-voice-server.py"
+      },
+      {
+        "from": "bin/aj-draw.mjs",
+        "to": "cli/aj-draw.mjs"
+      },
+      {
+        "from": "skills/aj-draw",
+        "to": "skills/aj-draw",
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "mac": {
