@@ -1,74 +1,43 @@
 ---
 name: aj-draw
-description: Control the running AJ Draw / Excalidraw Agent Canvas desktop app from a Codex CLI agent. Use when asked to inspect, create, arrange, style, animate, present, or otherwise manipulate AJ's open canvas or compositions through the aj-draw CLI.
+description: Control the running AJ Draw / Excalidraw Agent Canvas app through its local CLI. Use when asked to inspect, create, arrange, style, animate, present, open, or otherwise manipulate AJ's canvas or compositions.
 ---
 
-# AJ Draw CLI
+# AJ Draw
 
-Use `aj-draw` to work with the running desktop app. The CLI talks to a user-only local socket and returns JSON. Start AJ Draw before calling it.
+Use `aj-draw` to control the running desktop app. It returns JSON and stages changes for review.
 
-## Choose the workflow
+## Start here
 
-- Prefer `aj-draw prompt ...` for creative, multi-step, image-search, image-generation, or animation requests. This reuses AJ Draw's existing agent and stages one amber proposal.
-- Use `aj-draw context` plus `aj-draw proposal stage` for precise edits you can express as typed operations.
-- Use `aj-draw presentation on` only when the user asks to present or hide the UI.
+1. Run `aj-draw status`.
+2. Choose the single feature guide matching the request.
+3. Read only that guide; do not preload every reference.
+4. Act through `aj-draw`. Never edit managed project files directly.
 
-## Inspect before acting
+| User intent | Read only |
+| --- | --- |
+| Find, open, or inspect a project, selection, viewport, or full canvas | [references/projects-and-context.md](references/projects-and-context.md) |
+| Import local images, video, or audio into a project | [references/assets.md](references/assets.md) |
+| Ask the existing canvas agent to create, restyle, search, generate, or animate | [references/prompts.md](references/prompts.md) |
+| Make deterministic element edits or stage typed operations | [references/operations.md](references/operations.md) |
+| Create, replace, size, align, or verify canvas text | [references/text-layout.md](references/text-layout.md) |
+| Inspect, accept, reject, or cancel agent work | [references/review.md](references/review.md); also load text layout when the proposal touches text |
+| Inspect or modify animation compositions | [references/compositions.md](references/compositions.md) |
+| Hide UI or enter/exit presentation mode | [references/presentation.md](references/presentation.md) |
+| Recover from an unavailable app, stale version, busy agent, or failed command | [references/troubleshooting.md](references/troubleshooting.md) |
 
-```bash
-aj-draw status
-aj-draw projects list
-aj-draw context
-```
+For a request spanning features, open only the guides required for the next action, then load another guide when the workflow reaches it.
 
-`context` defaults to Selection scope. With no selection it reveals no existing elements; creation is limited to the returned viewport. Use `--scope full-canvas` only when the user authorizes whole-canvas access for that request.
+## Universal rules
 
-To target another managed project, pass `--project <project-id>`. Use `aj-draw projects open <project-id>` only when the user wants that project shown in the app.
+- Selection scope is the default. Use `--scope full-canvas` only when the user explicitly authorizes whole-canvas access for that request.
+- With no selection, do not inspect or alter existing elements; creation is limited to the returned viewport.
+- Stage at most one proposal. Do not accept it unless the user explicitly asks to apply or accept it.
+- Re-read context after a stale-version conflict.
+- Use only IDs returned by the CLI.
+- Treat visible text clipping or overflow as a blocking failure; revise or reject the proposal.
+- Never inspect AJ Draw credentials, internal storage, or raw project files.
 
-## Send an ordinary agent request
+## Availability
 
-```bash
-aj-draw prompt "Turn the selected boxes into a clear three-step flow"
-aj-draw prompt --scope full-canvas "Restyle this into a concise launch explainer and animate it"
-```
-
-The command waits for the turn by default and returns the staged proposal. Use `--no-wait` only for a deliberately asynchronous task; inspect it later with `aj-draw status` and `aj-draw proposal show`. Cancel a running turn with `aj-draw agent cancel`.
-
-## Stage precise operations
-
-1. Read fresh context and retain `project.versionId`.
-2. Create a JSON object with `summary` and `operations`.
-3. Stage it against that exact version and the same scope.
-4. Leave it staged for AJ to review unless AJ explicitly asks you to accept/apply it.
-
-```bash
-aj-draw context --scope full-canvas > /tmp/aj-draw-context.json
-aj-draw proposal stage \
-  --scope full-canvas \
-  --base-version '<version-id-from-context>' \
-  --file /tmp/aj-draw-proposal.json
-aj-draw proposal show
-```
-
-For operation shapes and creation defaults, read [references/operations.md](references/operations.md).
-
-## Resolve and present
-
-```bash
-aj-draw proposal accept
-aj-draw proposal reject
-aj-draw compositions list --scope full-canvas
-aj-draw presentation on
-aj-draw presentation off
-```
-
-Accepting creates one persisted version and one app undo step. Rejection restores the unchanged saved scene. Never accept a staged proposal without explicit user authorization.
-
-## Guardrails
-
-- Never edit project JSON or managed assets directly.
-- Never reuse a stale version ID; fetch context again after a conflict.
-- Never broaden Selection to Full canvas without the user's authorization.
-- Stage at most one proposal. Resolve it before starting another turn.
-- Use element IDs and composition IDs exactly as returned by context.
-- If the CLI says AJ Draw is unreachable, ask the user to start or restart the app; do not search for credential or project files.
+If `aj-draw status` says the app is unreachable, read only the troubleshooting guide. Do not search the filesystem for connection tokens.

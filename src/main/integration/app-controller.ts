@@ -102,13 +102,16 @@ import {
 import { ParakeetVoiceService } from "../voice/index.js";
 import {
   CliContextParamsSchema,
+  CliCreateProjectParamsSchema,
   CliEditorContextSchema,
   CliFlushReadySchema,
+  CliImportAssetsParamsSchema,
   CliPresentationParamsSchema,
   CliProjectParamsSchema,
   CliPromptParamsSchema,
   CliResolveProposalParamsSchema,
   CliStageProposalParamsSchema,
+  completedCliPromptResult,
   type CliEditorContext,
   type CliRequest,
 } from "../cli/index.js";
@@ -124,7 +127,7 @@ const MAX_IMPORT_BYTES = 100 * 1024 * 1024;
 const SAFE_RASTER_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const MEDIA_EXTENSIONS = new Set([
   ".png", ".jpg", ".jpeg", ".webp", ".gif",
-  ".mp4", ".mov", ".webm", ".mp3", ".m4a", ".wav", ".ogg",
+  ".mp4", ".mov", ".webm", ".mp3", ".m4a", ".aac", ".wav", ".ogg",
 ]);
 const REMOTE_HOSTS: Readonly<Record<"brandfetch" | "pexels", ReadonlySet<string>>> = {
   brandfetch: new Set(["cdn.brandfetch.io", "asset.brandfetch.io", "cdn.brandfetch.com"]),
@@ -215,6 +218,7 @@ function mimeForPath(path: string): string | null {
     case ".webm": return "video/webm";
     case ".mp3": return "audio/mpeg";
     case ".m4a": return "audio/mp4";
+    case ".aac": return "audio/aac";
     case ".wav": return "audio/wav";
     case ".ogg": return "audio/ogg";
     default: return null;
@@ -419,6 +423,8 @@ export class AppController {
   private imageGenerationAvailable = false;
   private lastRateLimitPercent: number | undefined;
   private cliEditorContext: CliEditorContext | null = null;
+  private cliRendererReady = false;
+  private readonly cliRendererReadyWaiters = new Set<() => void>();
 
   constructor(
     private readonly window: BrowserWindow,
@@ -426,6 +432,7 @@ export class AppController {
   ) {
     this.window.on("enter-full-screen", this.handleEnterFullScreen);
     this.window.on("leave-full-screen", this.handleLeaveFullScreen);
+    this.window.webContents.on("did-start-loading", this.handleRendererLoading);
     this.secrets = new SafeStorageSecretStore(
       safeStorage,
       new FileSecretPersistence(join(appDataDirectory, "secure-settings")),
@@ -675,6 +682,12 @@ export class AppController {
     this.handle("cli:updateEditorContext", async (_event, payload) => {
       this.cliEditorContext = CliEditorContextSchema.parse(payload);
     });
+    this.handle("cli:renderer-ready", async (_event, payload) => {
+      EmptyRequestSchema.parse(payload);
+      this.cliRendererReady = true;
+      for (const resolveReady of this.cliRendererReadyWaiters) resolveReady();
+      this.cliRendererReadyWaiters.clear();
+    });
     this.handle("cli:flush-ready", async (_event, payload) => {
       const result = CliFlushReadySchema.parse(payload);
       const pending = this.pendingCliFlushes.get(result.requestId);
@@ -721,6 +734,7 @@ export class AppController {
     });
     this.handle("projects:restore", async (_event, payload) => {
       const { projectId, versionId } = RestoreProjectPayloadSchema.parse(payload);
+      this.assertNoStagedProposal(projectId, "restore history");
       return this.openDto(await this.projects.restoreProject(projectId, versionId));
     });
     this.handle("projects:reveal", async (_event, payload) => {
@@ -819,6 +833,11 @@ export class AppController {
       return this.codexClient.startChatGptLogin();
     });
     this.handle("agent:run", async (_event, payload) => this.startAgent(AgentRunPayloadSchema.parse(payload)));
+    this.handle("agent:getProposal", async (_event, payload) => {
+      const { projectId } = ProjectIdPayloadSchema.parse(payload);
+      await this.projects.openProject(projectId);
+      return this.stagedProposal(projectId);
+    });
     this.handle("agent:cancel", async (_event, payload) => {
       EmptyRequestSchema.parse(payload);
       await Promise.all([...this.activeTurns.values()].map((turn) => turn.cancel().catch(() => undefined)));
@@ -841,12 +860,14 @@ export class AppController {
     this.handle("compositions:create", async (_event, payload) => this.createComposition(CreateCompositionPayloadSchema.parse(payload)));
     this.handle("compositions:update", async (_event, payload) => {
       const input = UpdateCompositionPayloadSchema.parse(payload);
+      this.assertNoStagedProposal(input.projectId, "edit a composition");
       assertEvenCompositionDimensions(input.composition.width, input.composition.height);
       const current = await this.projects.openProject(input.projectId);
       if (current.snapshot.versionId !== input.baseVersionId) throw new Error("The project changed before the composition could be saved");
       const snapshot = ProjectSnapshotV1Schema.parse(structuredClone(current.snapshot));
       snapshot.compositions[input.composition.id] = input.composition;
       this.applyThreadReference(snapshot);
+      this.assertNoStagedProposal(input.projectId, "edit a composition");
       return this.openDto(await this.projects.commitSnapshot(input.projectId, input.baseVersionId, snapshot));
     });
     this.handle("compositions:refresh", async (_event, payload) => this.refreshComposition(RefreshCompositionPayloadSchema.parse(payload)));
@@ -861,6 +882,7 @@ export class AppController {
   async shutdown(): Promise<void> {
     this.window.removeListener("enter-full-screen", this.handleEnterFullScreen);
     this.window.removeListener("leave-full-screen", this.handleLeaveFullScreen);
+    this.window.webContents.removeListener("did-start-loading", this.handleRendererLoading);
     for (const channel of this.ipcChannels) ipcMain.removeHandler(channel);
     this.ipcChannels.clear();
     for (const pending of this.pendingCliFlushes.values()) {
@@ -868,6 +890,7 @@ export class AppController {
       pending.reject(new Error("The app closed before the CLI action completed"));
     }
     this.pendingCliFlushes.clear();
+    this.cliRendererReadyWaiters.clear();
     await this.renderService.shutdown();
     await this.voiceService.shutdown();
     for (const staged of this.stagedGeneratedAssets.values()) {
@@ -907,16 +930,92 @@ export class AppController {
           versionId: project.headVersionId,
         }));
       }
+      case "projects.create": {
+        const { name } = CliCreateProjectParamsSchema.parse(request.params);
+        await this.flushRendererIfActive();
+        const result = await this.projects.createProject(name);
+        const dto = await this.openDto(result);
+        await this.waitForCliRendererReady();
+        this.send("cli:project-update", { kind: "open", project: dto });
+        this.window.show();
+        this.window.focus();
+        return {
+          projectId: dto.snapshot.projectId,
+          versionId: dto.snapshot.versionId,
+          name: dto.snapshot.name,
+        };
+      }
       case "projects.open": {
         const { projectId } = CliProjectParamsSchema.required({ projectId: true }).parse(request.params);
         await this.flushRendererIfActive();
         const result = await this.projects.openProject(projectId);
         this.attachThread(result.snapshot);
         const dto = await this.openDto(result);
+        await this.waitForCliRendererReady();
         this.send("cli:project-update", { kind: "open", project: dto });
         this.window.show();
         this.window.focus();
         return { projectId, versionId: dto.snapshot.versionId, name: dto.snapshot.name };
+      }
+      case "assets.import": {
+        const input = CliImportAssetsParamsSchema.parse(request.params);
+        const projectId = this.resolveCliProjectId(input.projectId);
+        this.assertNoStagedProposal(projectId, "import assets");
+        await this.flushRendererIfActive(projectId);
+        const before = await this.projects.openProject(projectId);
+        const result = await this.importPaths(projectId, input.paths);
+        const previousElementIds = new Set(before.snapshot.elements.map((element) => element.id));
+        const importedElements = result.snapshot.elements
+          .filter((element) => !previousElementIds.has(element.id))
+          .map((element) => {
+            const assetId = customAssetId(element);
+            const posterAssetId = customPosterAssetId(element);
+            const mediaAssetId = element.customData && typeof element.customData.mediaAssetId === "string"
+              ? element.customData.mediaAssetId
+              : undefined;
+            return {
+              id: element.id,
+              type: element.type,
+              x: element.x,
+              y: element.y,
+              width: element.width,
+              height: element.height,
+              ...(typeof element.fileId === "string" ? { fileId: element.fileId } : {}),
+              ...(assetId ? { assetId } : {}),
+              ...(posterAssetId ? { posterAssetId } : {}),
+              ...(mediaAssetId ? { mediaAssetId } : {}),
+            };
+          });
+        const importedAssetIds = new Set<string>();
+        for (const element of importedElements) {
+          if (element.fileId && result.snapshot.assets[element.fileId]) importedAssetIds.add(element.fileId);
+          if (element.assetId) importedAssetIds.add(element.assetId);
+          if (element.posterAssetId) importedAssetIds.add(element.posterAssetId);
+          if (element.mediaAssetId) importedAssetIds.add(element.mediaAssetId);
+        }
+        for (const assetId of [...importedAssetIds]) {
+          const proxyAssetId = result.snapshot.assets[assetId]?.proxyAssetId;
+          if (proxyAssetId) importedAssetIds.add(proxyAssetId);
+        }
+        const importedAssets = [...importedAssetIds]
+          .map((assetId) => result.snapshot.assets[assetId])
+          .filter((asset): asset is AssetRecord => Boolean(asset))
+          .map((asset) => ({
+            id: asset.id,
+            originalFilename: asset.originalFilename,
+            mimeType: asset.mimeType,
+            source: asset.source,
+          }));
+        if (this.cliEditorContext?.projectId === projectId) {
+          this.send("cli:project-update", { kind: "project-mutated", project: result });
+        }
+        return {
+          projectId,
+          versionId: result.snapshot.versionId,
+          importedAssets,
+          importedElements,
+          elementsAdded: importedElements.length,
+        };
       }
       case "canvas.context": {
         return this.cliContext(CliContextParamsSchema.parse(request.params));
@@ -986,10 +1085,31 @@ export class AppController {
     return resolved;
   }
 
+  private async waitForCliRendererReady(): Promise<void> {
+    if (this.cliRendererReady || this.window.isDestroyed()) return;
+    await new Promise<void>((resolveReady, rejectReady) => {
+      const timeout = setTimeout(() => {
+        this.cliRendererReadyWaiters.delete(onReady);
+        rejectReady(new Error("The app window did not become ready for the CLI project update"));
+      }, 10_000);
+      const onReady = () => {
+        clearTimeout(timeout);
+        resolveReady();
+      };
+      this.cliRendererReadyWaiters.add(onReady);
+    });
+  }
+
   private stagedProposal(projectId: string): AgentProposalV1 | null {
     return [...this.proposals.values()].find(
       (proposal) => proposal.projectId === projectId && proposal.status === "staged",
     ) ?? null;
+  }
+
+  private assertNoStagedProposal(projectId: string, action = "change the project"): void {
+    if (this.stagedProposal(projectId)) {
+      throw new Error(`Accept or reject the staged proposal before trying to ${action}`);
+    }
   }
 
   private async flushRendererIfActive(projectId?: string): Promise<CliEditorContext | null> {
@@ -1106,13 +1226,7 @@ export class AppController {
     if (!handle) throw new Error("The canvas agent did not start");
     if (!input.wait) return { projectId: context.project.id, turnId: handle.turnId, status: "running" };
     const result = await handle.completion;
-    return {
-      projectId: context.project.id,
-      turnId: result.turnId,
-      status: result.status,
-      assistantText: result.assistantText,
-      proposal: this.stagedProposal(context.project.id),
-    };
+    return completedCliPromptResult(result, this.stagedProposal(context.project.id));
   }
 
   private async stageCliProposal(input: {
@@ -1242,6 +1356,11 @@ export class AppController {
     this.send("system:presentation-mode-changed", false);
   };
 
+  private readonly handleRendererLoading = (): void => {
+    this.cliRendererReady = false;
+    this.cliEditorContext = null;
+  };
+
   private assertTrustedSender(event: IpcMainInvokeEvent): void {
     if (this.window.isDestroyed() || event.sender !== this.window.webContents || event.senderFrame !== this.window.webContents.mainFrame) {
       throw new Error("Rejected IPC from an untrusted frame");
@@ -1291,6 +1410,7 @@ export class AppController {
   }
 
   private async commit(input: ReturnType<typeof CommitProjectPayloadSchema.parse>): Promise<OpenProjectDto> {
+    this.assertNoStagedProposal(input.projectId);
     const current = await this.projects.openProject(input.projectId);
     if (current.snapshot.versionId !== input.baseVersionId) throw new Error("The project changed; reload before saving");
     let snapshot: ProjectSnapshotV1;
@@ -1321,11 +1441,15 @@ export class AppController {
       }
     }
     this.applyThreadReference(snapshot);
-    const reason = input.cause === "agent-accept" ? "agent-accept" : "direct-edit";
-    return this.openDto(await this.projects.commitSnapshot(input.projectId, input.baseVersionId, snapshot, reason));
+    // Re-check after async asset hydration. A proposal may have been staged
+    // while this request was yielding; it must still win over an older
+    // renderer autosave request.
+    this.assertNoStagedProposal(input.projectId);
+    return this.openDto(await this.projects.commitSnapshot(input.projectId, input.baseVersionId, snapshot, "direct-edit"));
   }
 
   private async importPaths(projectId: string, paths: readonly string[]): Promise<OpenProjectDto> {
+    this.assertNoStagedProposal(projectId, "import assets");
     const current = await this.projects.openProject(projectId);
     const snapshot = ProjectSnapshotV1Schema.parse(structuredClone(current.snapshot));
     let offset = 0;
@@ -1417,6 +1541,7 @@ export class AppController {
       offset += 1;
     }
     this.applyThreadReference(snapshot);
+    this.assertNoStagedProposal(projectId, "import assets");
     return this.openDto(await this.projects.commitSnapshot(projectId, current.snapshot.versionId, snapshot));
   }
 
@@ -1539,6 +1664,7 @@ export class AppController {
   }
 
   private async insertRemote(input: ReturnType<typeof InsertRemotePayloadSchema.parse>): Promise<OpenProjectDto> {
+    this.assertNoStagedProposal(input.projectId, "insert an asset");
     const downloaded = await this.downloadProviderAsset(input.result);
     const { result, bytes, mimeType, dimensions, source, originalFilename } = downloaded;
     const current = await this.projects.openProject(input.projectId);
@@ -1552,6 +1678,7 @@ export class AppController {
     snapshot.assets[asset.id] = asset;
     snapshot.elements.push(...createAssetElements(asset));
     this.applyThreadReference(snapshot);
+    this.assertNoStagedProposal(input.projectId, "insert an asset");
     return this.openDto(await this.projects.commitSnapshot(input.projectId, current.snapshot.versionId, snapshot));
   }
 
@@ -1769,6 +1896,7 @@ export class AppController {
   }
 
   private async createComposition(input: ReturnType<typeof CreateCompositionPayloadSchema.parse>): Promise<OpenProjectDto> {
+    this.assertNoStagedProposal(input.projectId, "create a composition");
     assertEvenCompositionDimensions(input.width, input.height);
     const current = await this.projects.openProject(input.projectId);
     if (current.snapshot.versionId !== input.baseVersionId) throw new Error("The project changed before composition creation");
@@ -1854,6 +1982,7 @@ export class AppController {
     });
     snapshot.compositions[composition.id] = composition;
     this.applyThreadReference(snapshot);
+    this.assertNoStagedProposal(input.projectId, "create a composition");
     return this.openDto(await this.projects.commitSnapshot(input.projectId, input.baseVersionId, snapshot));
   }
 

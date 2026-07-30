@@ -103,6 +103,7 @@ export interface DesktopBridge {
     onPrepareClose(callback: (request: { requestId: string }) => void): () => void;
   };
   cli: {
+    ready(): Promise<void>;
     updateEditorContext(input: CliEditorContextDto): Promise<void>;
     completeFlush(input: {
       requestId: string;
@@ -113,6 +114,7 @@ export interface DesktopBridge {
     onFlushRequest(callback: (request: { requestId: string }) => void): () => void;
     onProjectUpdate(callback: (event:
       | { kind: "open"; project: OpenProjectDto }
+      | { kind: "project-mutated"; project: OpenProjectDto }
       | { kind: "proposal-accepted"; project: OpenProjectDto }
     ) => void): () => void;
     onProposalResolved(callback: (result: { proposalId: string; accepted: boolean }) => void): () => void;
@@ -124,7 +126,7 @@ export interface DesktopBridge {
     commit(input: {
       projectId: string;
       baseVersionId: string;
-      cause: "direct-edit" | "agent-accept" | "composition-edit" | "asset-import";
+      cause: "direct-edit";
       scene?: { elements: unknown[]; appState: Record<string, unknown>; files?: Record<string, unknown> };
       snapshot?: ProjectSnapshotV1;
     }): Promise<OpenProjectDto>;
@@ -155,6 +157,7 @@ export interface DesktopBridge {
   };
   agent: {
     getStatus(): Promise<AgentStatusDto>;
+    getProposal(projectId: string): Promise<AgentProposalV1 | null>;
     login(): Promise<{ authUrl?: string; verificationUrl?: string; userCode?: string }>;
     run(input: {
       projectId: string;

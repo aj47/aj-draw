@@ -86,7 +86,7 @@ const operationElementIds = (operations: readonly CanvasOperation[]): Set<string
       operation.kind === "asset.replace"
     ) {
       ids.add(operation.elementId);
-    } else if (operation.kind === "element.group") {
+    } else if (operation.kind === "element.group" || operation.kind === "element.reorder") {
       operation.elementIds.forEach((id) => ids.add(id));
     }
   }
@@ -109,8 +109,8 @@ const stagedSceneElements = (
   const previewById = new Map(preview.elements.map((element) => [element.id, element]));
   const sourceById = new Map(snapshot.elements.map((element) => [element.id, element]));
   const orderedIds = [
-    ...snapshot.elements.map((element) => element.id),
-    ...preview.elements.map((element) => element.id).filter((id) => !sourceById.has(id))
+    ...preview.elements.map((element) => element.id),
+    ...snapshot.elements.map((element) => element.id).filter((id) => !previewById.has(id))
   ];
 
   return orderedIds.flatMap((id) => {
@@ -160,6 +160,11 @@ export function CanvasWorkspace() {
   const latestFingerprint = useRef<string | null>(null);
   const lastCommittedFingerprint = useRef<string | null>(null);
   const cliContextTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Proposal previews are rendered through Excalidraw so they remain fully
+  // inspectable, but they are not authoritative editor state. Keep a ref in
+  // addition to Zustand state so synchronous updateScene/onChange cycles and
+  // stale React closures can never feed a ghost scene into autosave.
+  const proposalPreviewActive = useRef(false);
 
   const captureExcalidrawApi = useCallback((api: ExcalidrawImperativeAPI) => {
     useWorkspaceStore.setState({ excalidrawApi: api });
@@ -345,12 +350,19 @@ export function CanvasWorkspace() {
   useEffect(() => {
     const api = useWorkspaceStore.getState().excalidrawApi;
     if (!api || !proposal) return;
+    proposalPreviewActive.current = true;
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    commitQueued.current = false;
     try {
       api.updateScene({
         elements: stagedSceneElements(snapshot, proposal) as never,
         captureUpdate: CaptureUpdateAction.NEVER
       });
     } catch (error) {
+      proposalPreviewActive.current = false;
       void window.eac.agent.resolveProposal({
         projectId: projectIdOf(snapshot),
         proposalId: proposal.id,
@@ -368,11 +380,13 @@ export function CanvasWorkspace() {
       // capturing the accepted scene as one undo step, so its cleanup must
       // not overwrite that scene.
       const currentVersion = useWorkspaceStore.getState().snapshot?.versionId;
-      if (currentVersion !== snapshot.versionId) return;
-      api.updateScene({
-        elements: snapshot.elements as never,
-        captureUpdate: CaptureUpdateAction.NEVER
-      });
+      if (currentVersion === snapshot.versionId) {
+        api.updateScene({
+          elements: snapshot.elements as never,
+          captureUpdate: CaptureUpdateAction.NEVER
+        });
+      }
+      proposalPreviewActive.current = false;
     };
   }, [proposal, snapshot, set]);
 
@@ -530,8 +544,6 @@ export function CanvasWorkspace() {
             }}
             excalidrawAPI={captureExcalidrawApi}
             onChange={(elements, appState, files) => {
-              latestScene.current = { elements, appState, files };
-              latestFingerprint.current = sceneFingerprint(latestScene.current);
               set({
                 appState,
                 files,
@@ -539,6 +551,13 @@ export function CanvasWorkspace() {
                   .filter(([, selected]) => selected)
                   .map(([id]) => id)
               });
+              const reviewActive = proposalPreviewActive.current || Boolean(
+                useWorkspaceStore.getState().proposal
+              );
+              if (reviewActive) return;
+
+              latestScene.current = { elements, appState, files };
+              latestFingerprint.current = sceneFingerprint(latestScene.current);
               if (cliContextTimer.current) clearTimeout(cliContextTimer.current);
               cliContextTimer.current = setTimeout(() => {
                 const context = currentCliEditorContext();
@@ -553,7 +572,6 @@ export function CanvasWorkspace() {
                 return;
               }
               initialSceneObserved.current = true;
-              if (proposal) return;
               if (latestFingerprint.current === lastCommittedFingerprint.current) return;
               if (saveTimer.current) clearTimeout(saveTimer.current);
               saveTimer.current = setTimeout(() => {
@@ -562,7 +580,12 @@ export function CanvasWorkspace() {
               }, 750);
             }}
             onPointerUpdate={({ button }) => {
-              if (button === "up" && saveTimer.current) {
+              if (
+                button === "up" &&
+                saveTimer.current &&
+                !proposalPreviewActive.current &&
+                !useWorkspaceStore.getState().proposal
+              ) {
                 clearTimeout(saveTimer.current);
                 saveTimer.current = null;
                 void commitLatest();

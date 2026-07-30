@@ -21,6 +21,7 @@ const bridge = {
       subscribe("system:prepare-close", callback)
   },
   cli: {
+    ready: () => invoke("cli:renderer-ready"),
     updateEditorContext: (input: unknown) => invoke("cli:updateEditorContext", input),
     completeFlush: (input: unknown) => invoke("cli:flush-ready", input),
     onFlushRequest: (callback: (request: unknown) => void) => subscribe("cli:flush-request", callback),
@@ -55,6 +56,7 @@ const bridge = {
   },
   agent: {
     getStatus: () => invoke("agent:status"),
+    getProposal: (projectId: string) => invoke("agent:getProposal", { projectId }),
     login: () => invoke("agent:login"),
     run: (input: unknown) => invoke("agent:run", input),
     cancel: () => invoke("agent:cancel"),

@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import { connect } from "node:net";
 
 const PROTOCOL_VERSION = 1;
@@ -13,7 +13,9 @@ const usage = `AJ Draw CLI
 Usage:
   aj-draw status
   aj-draw projects list
+  aj-draw projects create <name>
   aj-draw projects open <project-id>
+  aj-draw assets import [--project <id>] <paths...>
   aj-draw context [--project <id>] [--scope selection|full-canvas]
   aj-draw prompt [--project <id>] [--scope selection|full-canvas] [--no-wait] <instruction>
   aj-draw proposal show [--project <id>]
@@ -129,9 +131,20 @@ async function main() {
 
   if (command === "status") [method, params] = ["status", {}];
   else if (command === "projects" && subcommand === "list") [method, params] = ["projects.list", {}];
+  else if (command === "projects" && subcommand === "create") {
+    const name = rest.join(" ").trim();
+    if (!name) throw new Error("projects create requires a project name");
+    [method, params] = ["projects.create", { name }];
+  }
   else if (command === "projects" && subcommand === "open") {
     if (!rest[0]) throw new Error("projects open requires a project ID");
     [method, params] = ["projects.open", { projectId: rest[0] }];
+  } else if (command === "assets" && subcommand === "import") {
+    if (rest.length === 0) throw new Error("assets import requires one or more local file paths");
+    [method, params] = ["assets.import", {
+      ...project,
+      paths: rest.map((path) => resolvePath(path)),
+    }];
   } else if (command === "context") {
     [method, params] = ["canvas.context", { ...project, scope }];
   } else if (command === "prompt") {

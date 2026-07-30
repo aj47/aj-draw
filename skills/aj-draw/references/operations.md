@@ -31,7 +31,11 @@ Other element operations:
 ```json
 { "schemaVersion": 1, "kind": "element.delete", "elementId": "id" }
 { "schemaVersion": 1, "kind": "element.group", "elementIds": ["id-1", "id-2"], "groupId": "new-group-id" }
+{ "schemaVersion": 1, "kind": "element.reorder", "elementIds": ["image-id"], "placement": "front" }
+{ "schemaVersion": 1, "kind": "element.reorder", "elementIds": ["caption-id"], "placement": "after", "referenceElementId": "image-id" }
 ```
+
+Reorder placement is `front`, `back`, `before`, or `after`. `before` and `after` require a captured `referenceElementId`; `front` and `back` do not accept one. Multi-element moves preserve their existing relative order.
 
 ## Create elements
 
@@ -71,7 +75,7 @@ Use unique stable IDs. New elements must lie inside the captured viewport when S
 }
 ```
 
-Text creation additionally needs `text`, `originalText`, `fontSize`, `fontFamily`, `textAlign`, `verticalAlign`, `lineHeight`, `baseline`, `containerId`, and `autoResize`. Prefer `aj-draw prompt` for complex Excalidraw creation because the in-app agent already knows these conventions.
+Text creation additionally needs `text`, `originalText`, `fontSize`, `fontFamily`, `textAlign`, `verticalAlign`, `lineHeight`, `baseline`, `containerId`, and `autoResize`. Follow the separately routed text-layout guide whenever an operation touches text. Prefer `aj-draw prompt` for complex Excalidraw creation because the in-app agent already knows these conventions.
 
 ## Assets
 

@@ -1,4 +1,5 @@
 import { ArrowRight, FolderOpen, Plus, Sparkles } from "lucide-react";
+import { PROJECT_NAME_MAX_LENGTH } from "@eac/model";
 import { useEffect, useState } from "react";
 import { useWorkspaceStore } from "../store";
 
@@ -50,7 +51,7 @@ export function ProjectHome() {
               id="new-project-name"
               value={name}
               onChange={(event) => setName(event.target.value)}
-              maxLength={80}
+              maxLength={PROJECT_NAME_MAX_LENGTH}
             />
             <button className="primary-button" type="submit" disabled={!name.trim()}>
               <Plus size={16} />

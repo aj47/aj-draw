@@ -368,6 +368,38 @@ test.describe("Codex CLI bridge", () => {
     await expect(page.getByRole("complementary", { name: "Staged agent changes" })).toBeVisible();
     await expect(page.getByText("Add a CLI-controlled highlight card")).toBeVisible();
 
+    const rejectedDirectCommit = await page.evaluate(async ({ projectId, versionId }) => {
+      try {
+        await window.eac.projects.commit({
+          projectId,
+          baseVersionId: versionId,
+          cause: "direct-edit",
+          scene: { elements: [], appState: { viewBackgroundColor: "#ffffff" }, files: {} }
+        });
+        return null;
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    }, { projectId: context.project.id, versionId: context.project.versionId });
+    expect(rejectedDirectCommit).toMatch(/Accept or reject the staged proposal/u);
+
+    // Reopening the same project must reconcile the renderer with the
+    // main-owned proposal instead of silently losing the review controls.
+    await runCli(running, "projects", "open", context.project.id);
+    await expect(page.getByRole("complementary", { name: "Staged agent changes" })).toBeVisible();
+
+    // The amber ghost must remain outside immutable history even after the
+    // normal autosave idle boundary and a pointer-up event.
+    await page.waitForTimeout(1_000);
+    const canvasBounds = await page.getByRole("region", { name: "Infinite canvas" }).boundingBox();
+    if (!canvasBounds) throw new Error("Could not measure the staged canvas");
+    await page.mouse.click(canvasBounds.x + 40, canvasBounds.y + 40);
+    await page.waitForTimeout(250);
+    const stagedSnapshot = await readOnlyProjectSnapshot(running);
+    expect(stagedSnapshot.versionId).toBe(context.project.versionId);
+    expect(stagedSnapshot.elements).toHaveLength(0);
+    expect((await runCli(running, "proposal", "show")).id).toBe(staged.id);
+
     const accepted = await runCli(running, "proposal", "accept");
     expect(accepted.accepted).toBe(true);
     await expect(page.getByRole("complementary", { name: "Staged agent changes" })).toHaveCount(0);
@@ -382,6 +414,130 @@ test.describe("Codex CLI bridge", () => {
     await expect.poll(() => app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0]?.isFullScreen() ?? false,
     )).toBe(false);
+    expect(rendererErrors).toEqual([]);
+  });
+
+  test("creates a Unicode-named project and imports a managed local asset", async () => {
+    running = await launchIsolatedApp(1440, 900);
+    const { page, rendererErrors, temporaryRoot } = running;
+    const name = "Token Saver House — Storyboard 你好";
+
+    const created = await runCli(running, "projects", "create", name);
+    expect(created.name).toBe(name);
+    await expect(page.getByRole("region", { name: "Infinite canvas" })).toBeVisible();
+    expect((await runCli(running, "projects", "list"))[0]?.name).toBe(name);
+
+    const imagePath = join(temporaryRoot, "storyboard-reference.png");
+    await writeFile(imagePath, Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    ));
+    const imported = await runCli(running, "assets", "import", imagePath);
+    expect(imported.projectId).toBe(created.projectId);
+    expect(imported.elementsAdded).toBe(1);
+    expect(imported.importedAssets).toEqual([
+      expect.objectContaining({
+        originalFilename: "storyboard-reference.png",
+        mimeType: "image/png",
+      }),
+    ]);
+    expect(imported.importedElements).toEqual([
+      expect.objectContaining({
+        type: "image",
+        assetId: imported.importedAssets[0].id,
+        fileId: imported.importedAssets[0].id,
+      }),
+    ]);
+
+    const importedAgain = await runCli(running, "assets", "import", imagePath);
+    expect(importedAgain.elementsAdded).toBe(1);
+    expect(importedAgain.importedAssets).toEqual([
+      expect.objectContaining({ id: imported.importedAssets[0].id }),
+    ]);
+    expect(importedAgain.importedElements).toEqual([
+      expect.objectContaining({
+        type: "image",
+        assetId: imported.importedAssets[0].id,
+      }),
+    ]);
+
+    await expect.poll(async () => (await readOnlyProjectSnapshot(running!)).elements.length).toBe(2);
+    expect(Object.values((await readOnlyProjectSnapshot(running)).assets)).toEqual([
+      expect.objectContaining({ originalFilename: "storyboard-reference.png" }),
+    ]);
+    expect(rendererErrors).toEqual([]);
+  });
+
+  test("requires text proposals to be reviewed at 100% zoom", async () => {
+    running = await launchIsolatedApp(1440, 900);
+    const { page, rendererErrors, temporaryRoot } = running;
+    await createProject(page, "Text review gate");
+
+    await page.getByRole("button", { name: "Zoom out" }).click();
+    await page.getByRole("button", { name: "Zoom out" }).click();
+    const context = await runCli(running, "context", "--scope", "full-canvas");
+    const text = "Explain the benchmark result.\nShow why the smaller context wins.";
+    const proposalPath = join(temporaryRoot, "text-proposal.json");
+    await writeFile(proposalPath, JSON.stringify({
+      summary: "Add a safely wrapped explanation",
+      operations: [{
+        schemaVersion: 1,
+        kind: "element.create",
+        element: {
+          id: "cli-reviewed-text",
+          type: "text",
+          x: context.viewport.x + 100,
+          y: context.viewport.y + 100,
+          width: 390,
+          height: 58,
+          angle: 0,
+          strokeColor: "#20242a",
+          backgroundColor: "transparent",
+          fillStyle: "solid",
+          strokeWidth: 1,
+          strokeStyle: "solid",
+          roughness: 0,
+          opacity: 100,
+          groupIds: [],
+          frameId: null,
+          text,
+          originalText: text,
+          fontSize: 20,
+          fontFamily: 5,
+          textAlign: "left",
+          verticalAlign: "top",
+          lineHeight: 1.25,
+          baseline: 20,
+          containerId: null,
+          autoResize: false,
+          seed: 8675309,
+          version: 1,
+          versionNonce: 24680,
+          index: "a0",
+          isDeleted: false,
+          boundElements: null,
+          updated: 0,
+          link: null,
+          locked: false,
+        },
+      }],
+    }), "utf8");
+
+    await runCli(
+      running,
+      "proposal", "stage",
+      "--scope", "full-canvas",
+      "--base-version", context.project.versionId,
+      "--file", proposalPath,
+    );
+    await expect(page.getByText("Inspect every line at 100%")).toBeVisible();
+    const accept = page.getByRole("button", { name: "Accept all" });
+    await expect(accept).toBeDisabled();
+    await page.getByRole("button", { name: "Set 100%" }).click();
+    await expect(accept).toBeEnabled();
+    await page.getByRole("button", { name: "Reject" }).click();
+    await expect(page.getByRole("complementary", { name: "Staged agent changes" })).toHaveCount(0);
+    expect((await readOnlyProjectSnapshot(running)).elements).toHaveLength(0);
     expect(rendererErrors).toEqual([]);
   });
 });

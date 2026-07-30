@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { CanvasOperationSchema, IdSchema, SafeSegmentSchema } from "@eac/model";
+import {
+  CanvasOperationSchema,
+  IdSchema,
+  PROJECT_NAME_MAX_LENGTH,
+  SafeSegmentSchema,
+} from "@eac/model";
 
 export const CLI_PROTOCOL_VERSION = 1 as const;
 export const MAX_CLI_MESSAGE_BYTES = 4 * 1024 * 1024;
@@ -28,7 +33,9 @@ export const CliRequestSchema = z.object({
   method: z.enum([
     "status",
     "projects.list",
+    "projects.create",
     "projects.open",
+    "assets.import",
     "canvas.context",
     "agent.prompt",
     "agent.cancel",
@@ -44,6 +51,14 @@ export type CliRequest = z.infer<typeof CliRequestSchema>;
 
 export const CliProjectParamsSchema = z.object({
   projectId: SafeSegmentSchema.optional(),
+}).strict();
+
+export const CliCreateProjectParamsSchema = z.object({
+  name: z.string().trim().min(1).max(PROJECT_NAME_MAX_LENGTH),
+}).strict();
+
+export const CliImportAssetsParamsSchema = CliProjectParamsSchema.extend({
+  paths: z.array(z.string().min(1).max(32_768)).min(1).max(100),
 }).strict();
 
 export const CliContextParamsSchema = CliProjectParamsSchema.extend({

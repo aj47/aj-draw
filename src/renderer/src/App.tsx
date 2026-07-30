@@ -10,11 +10,32 @@ import { useWorkspaceStore } from "./store";
 export function App() {
   const booting = useWorkspaceStore((state) => state.booting);
   const snapshot = useWorkspaceStore((state) => state.snapshot);
+  const loadEpoch = useWorkspaceStore((state) => state.loadEpoch);
   const error = useWorkspaceStore((state) => state.error);
   const presentationMode = useWorkspaceStore((state) => state.presentationMode);
   const loadProjects = useWorkspaceStore((state) => state.loadProjects);
   const handleAgentEvent = useWorkspaceStore((state) => state.handleAgentEvent);
   const set = useWorkspaceStore((state) => state.set);
+
+  useEffect(() => {
+    if (!snapshot) return;
+    const projectId = snapshot.projectId;
+    const versionId = snapshot.versionId;
+    void window.eac.agent.getProposal(projectId).then((proposal) => {
+      const current = useWorkspaceStore.getState().snapshot;
+      if (!current || current.projectId !== projectId || current.versionId !== versionId) return;
+      if (proposal && proposal.baseVersionId !== versionId) {
+        set({
+          proposal: null,
+          error: "A staged proposal no longer matches this project version. Reject it from the CLI or regenerate it."
+        });
+        return;
+      }
+      set({ proposal });
+    }).catch((proposalError) => {
+      set({ error: proposalError instanceof Error ? proposalError.message : String(proposalError) });
+    });
+  }, [snapshot?.projectId, snapshot?.versionId, loadEpoch, set]);
 
   useEffect(() => {
     void loadProjects();
@@ -97,6 +118,9 @@ export function App() {
       });
     });
     const unsubscribeCliProposal = window.eac.cli.onProposalResolved(() => set({ proposal: null }));
+    void window.eac.cli.ready().catch((readyError) => {
+      set({ error: readyError instanceof Error ? readyError.message : String(readyError) });
+    });
     const unsubscribePrepareClose = window.eac.system.onPrepareClose((request) => {
       void (async () => {
         try {
