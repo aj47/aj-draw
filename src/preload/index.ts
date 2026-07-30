@@ -51,6 +51,11 @@ const bridge = {
     resolveProposal: (input: unknown) => invoke("agent:resolveProposal", input),
     onEvent: (callback: (event: unknown) => void) => subscribe("agent:event", callback)
   },
+  voice: {
+    prepare: () => invoke("voice:prepare"),
+    transcribe: (samples: ArrayBuffer) => invoke("voice:transcribe", { samples, sampleRate: 16_000 }),
+    cancel: () => invoke("voice:cancel")
+  },
   compositions: {
     create: (input: unknown) => invoke("compositions:create", input),
     update: (input: unknown) => invoke("compositions:update", input),

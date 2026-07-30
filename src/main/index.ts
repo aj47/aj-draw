@@ -61,6 +61,10 @@ const rendererRoot = resolve(__dirname, "../renderer");
 const localLog = new LocalLog(join(app.getPath("userData"), "logs"));
 const rendererCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: eac-asset:; font-src 'self' data:; media-src 'self' blob: eac-asset:; frame-src eac-preview:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
+function isTrustedMicrophoneRequester(webContents: Electron.WebContents | null): boolean {
+  return Boolean(webContents && isTrustedRendererUrl(webContents.getURL()));
+}
+
 const rendererContentTypes: Readonly<Record<string, string>> = {
   ".css": "text/css; charset=utf-8",
   ".gif": "image/gif",
@@ -293,8 +297,19 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
   await localLog.initialize();
   localLog.installConsoleMirror();
   await localLog.write("info", `Starting ${app.getName()} ${app.getVersion()} on ${process.platform}-${process.arch}`);
-  session.defaultSession.setPermissionCheckHandler(() => false);
-  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, _origin, details) =>
+    permission === "media" &&
+    details.mediaType === "audio" &&
+    isTrustedMicrophoneRequester(webContents));
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const mediaTypes = "mediaTypes" in details ? details.mediaTypes : undefined;
+    callback(
+      permission === "media" &&
+      Boolean(mediaTypes?.includes("audio")) &&
+      !mediaTypes?.includes("video") &&
+      isTrustedMicrophoneRequester(webContents),
+    );
+  });
   session.defaultSession.setDevicePermissionHandler(() => false);
   await createWindow();
 

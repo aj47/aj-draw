@@ -501,6 +501,29 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+.voice-status {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--ink-600);
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scope-row .rate-limit + .voice-status {
+  margin-left: 0;
+}
+
+.voice-status.is-listening,
+.voice-status.is-hearing {
+  color: #a94d32;
+}
+
+.voice-status.is-error {
+  color: var(--danger);
+}
+
 .composer-input-row {
   display: flex;
   min-height: 50px;
@@ -512,6 +535,30 @@ button:disabled {
 .composer-spark {
   flex: 0 0 auto;
   color: var(--amber-600);
+}
+
+.voice-toggle {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid #d5d0c5;
+  border-radius: 6px;
+  background: #f0ece3;
+  color: var(--ink-700);
+  cursor: pointer;
+}
+
+.voice-toggle.is-enabled {
+  border-color: #d76b4b;
+  background: #fff0e9;
+  color: #a63f28;
+  box-shadow: 0 0 0 2px rgb(215 107 75 / 12%);
+}
+
+.voice-status.is-hearing + * {
+  color: inherit;
 }
 
 .composer-input-row textarea {

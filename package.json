@@ -66,6 +66,10 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "scripts/parakeet-voice-server.py",
+        "to": "voice/parakeet-voice-server.py"
       }
     ],
     "mac": {
@@ -80,7 +84,10 @@
         }
       ],
       "category": "public.app-category.graphics-design",
-      "hardenedRuntime": false
+      "hardenedRuntime": false,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "AJ Draw uses the microphone only while Hands-Free Agent mode is enabled."
+      }
     }
   },
   "pnpm": {

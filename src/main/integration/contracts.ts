@@ -114,6 +114,16 @@ export const ResolveProposalPayloadSchema = z.object({
   accept: z.boolean(),
 }).strict();
 
+export const VoiceAudioPayloadSchema = z.object({
+  samples: z.custom<ArrayBuffer>(
+    (value) => value instanceof ArrayBuffer,
+    { message: "Voice samples must be an ArrayBuffer" },
+  ).refine((value) => value.byteLength > 0 && value.byteLength <= 4 * 16_000 * 35, {
+    message: "Voice audio must contain no more than 35 seconds of PCM",
+  }),
+  sampleRate: z.literal(16_000),
+}).strict();
+
 export const CreateCompositionPayloadSchema = z.object({
   projectId: SafeSegmentSchema,
   baseVersionId: SafeSegmentSchema,

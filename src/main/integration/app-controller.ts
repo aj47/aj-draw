@@ -87,6 +87,7 @@ import {
   SaveSettingsPayloadSchema,
   SearchAssetsPayloadSchema,
   UpdateCompositionPayloadSchema,
+  VoiceAudioPayloadSchema,
 } from "./contracts.js";
 import { createAssetElements, sourceElementName } from "./elements.js";
 import { FileSecretPersistence } from "./secret-persistence.js";
@@ -97,6 +98,7 @@ import {
   createVideoPoster,
   probeMedia,
 } from "../services/media-processor.js";
+import { ParakeetVoiceService } from "../voice/index.js";
 
 const FFMPEG_PATH = process.env.EAC_FFMPEG_PATH ?? "/opt/homebrew/bin/ffmpeg";
 const FFPROBE_PATH = process.env.EAC_FFPROBE_PATH ?? "/opt/homebrew/bin/ffprobe";
@@ -394,6 +396,7 @@ export class AppController {
   private readonly renderService: RenderService;
   private readonly agentService: CanvasAgentService;
   private readonly imageGenerator: IsolatedImageGenerator;
+  private readonly voiceService: ParakeetVoiceService;
   private runtimeSource: Buffer | null = null;
   private imageGenerationAvailable = false;
   private lastRateLimitPercent: number | undefined;
@@ -411,6 +414,7 @@ export class AppController {
     this.pexels = new PexelsClient(this.secrets);
     this.brightdata = new BrightDataClient(this.secrets, { fetch: providerFetch });
     this.imageGenerator = new IsolatedImageGenerator(this.codexClient, this.assets);
+    this.voiceService = new ParakeetVoiceService({ appDataDirectory });
     this.renderService = new RenderService({
       jobsRoot: join(appDataDirectory, "render-jobs"),
       ffmpegPath: FFMPEG_PATH,
@@ -776,6 +780,19 @@ export class AppController {
     });
     this.handle("agent:resolveProposal", async (_event, payload) => this.resolveProposal(ResolveProposalPayloadSchema.parse(payload)));
 
+    this.handle("voice:prepare", async (_event, payload) => {
+      EmptyRequestSchema.parse(payload);
+      await this.voiceService.prepare();
+    });
+    this.handle("voice:transcribe", async (_event, payload) => {
+      const input = VoiceAudioPayloadSchema.parse(payload);
+      return { text: await this.voiceService.transcribe(input.samples, input.sampleRate) };
+    });
+    this.handle("voice:cancel", async (_event, payload) => {
+      EmptyRequestSchema.parse(payload);
+      this.voiceService.cancel();
+    });
+
     this.handle("compositions:create", async (_event, payload) => this.createComposition(CreateCompositionPayloadSchema.parse(payload)));
     this.handle("compositions:update", async (_event, payload) => {
       const input = UpdateCompositionPayloadSchema.parse(payload);
@@ -800,6 +817,7 @@ export class AppController {
     for (const channel of this.ipcChannels) ipcMain.removeHandler(channel);
     this.ipcChannels.clear();
     await this.renderService.shutdown();
+    await this.voiceService.shutdown();
     for (const staged of this.stagedGeneratedAssets.values()) {
       await this.assets.discardProposalAssets(staged.projectId, staged.stagingId).catch(() => undefined);
     }

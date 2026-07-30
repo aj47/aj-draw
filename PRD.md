@@ -67,6 +67,14 @@ The agent can:
 - The user can accept or reject the proposed changes before they modify the canvas.
 - Accepted changes become an autosaved project version.
 
+### Hands-Free Agent
+
+- A toggle beside the agent prompt listens for spoken instructions through the local Transcribe Anything Parakeet runtime.
+- A short pause finalizes each utterance; the transcript appears in the existing prompt with a brief edit/cancel grace period before submission.
+- Voice and typed prompts use the same captured selection, one-turn full-canvas scope, agent tools, proposal review, undo, and history path.
+- Listening pauses while the agent is working or a proposal awaits review, then resumes automatically while the toggle remains enabled.
+- Microphone audio is temporary and local. AJ Draw does not record presentations or retain voice audio.
+
 ## 6. Asset system and Image Studio
 
 Image Studio is a canvas-native workflow, not a separate product.

@@ -148,6 +148,11 @@ export interface DesktopBridge {
     }): Promise<OpenProjectDto | null>;
     onEvent(callback: (event: AgentEventDto) => void): () => void;
   };
+  voice: {
+    prepare(): Promise<void>;
+    transcribe(samples: ArrayBuffer): Promise<{ text: string }>;
+    cancel(): Promise<void>;
+  };
   compositions: {
     create(input: {
       projectId: string;
